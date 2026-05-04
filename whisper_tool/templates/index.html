@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Whisper AI Transcriber</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg-color: #0f172a;
+            --surface: #1e293b;
+            --surface-hover: #334155;
+            --primary: #3b82f6;
+            --primary-hover: #2563eb;
+            --success: #10b981;
+            --text-main: #f8fafc;
+            --text-muted: #94a3b8;
+            --border: #334155;
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            font-family: 'Inter', sans-serif;
+        }
+
+        body {
+            background-color: var(--bg-color);
+            color: var(--text-main);
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 2rem;
+            background-image: 
+                radial-gradient(at 0% 0%, hsla(253,16%,7%,1) 0, transparent 50%), 
+                radial-gradient(at 50% 0%, hsla(225,39%,30%,0.2) 0, transparent 50%), 
+                radial-gradient(at 100% 0%, hsla(339,49%,30%,0.2) 0, transparent 50%);
+        }
+
+        .container {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 1.5rem;
+            padding: 2.5rem;
+            max-width: 600px;
+            width: 100%;
+            box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
+            animation: floatIn 0.6s ease-out forwards;
+        }
+
+        @keyframes floatIn {
+            0% { transform: translateY(20px); opacity: 0; }
+            100% { transform: translateY(0); opacity: 1; }
+        }
+
+        header {
+            text-align: center;
+            margin-bottom: 2rem;
+        }
+
+        h1 {
+            font-size: 2rem;
+            font-weight: 700;
+            background: linear-gradient(135deg, #60a5fa, #c084fc);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            margin-bottom: 0.5rem;
+        }
+
+        p.subtitle {
+            color: var(--text-muted);
+            font-size: 0.95rem;
+        }
+
+        .dropzone {
+            border: 2px dashed var(--border);
+            border-radius: 1rem;
+            padding: 3rem 2rem;
+            text-align: center;
+            transition: all 0.3s ease;
+            cursor: pointer;
+            position: relative;
+            background: rgba(30, 41, 59, 0.5);
+        }
+
+        .dropzone:hover, .dropzone.dragover {
+            border-color: var(--primary);
+            background: rgba(59, 130, 246, 0.05);
+        }
+
+        .dropzone-icon {
+            font-size: 3rem;
+            margin-bottom: 1rem;
+            display: inline-block;
+            transition: transform 0.3s ease;
+        }
+
+        .dropzone:hover .dropzone-icon {
+            transform: scale(1.1);
+        }
+
+        #file-input {
+            display: none;
+        }
+
+        .settings {
+            display: flex;
+            gap: 1rem;
+            margin-top: 1.5rem;
+        }
+
+        .form-group {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            gap: 0.5rem;
+        }
+
+        label {
+            font-size: 0.85rem;
+            font-weight: 600;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+        }
+
+        select, input {
+            background: var(--bg-color);
+            border: 1px solid var(--border);
+            color: var(--text-main);
+            padding: 0.75rem 1rem;
+            border-radius: 0.5rem;
+            font-size: 1rem;
+            transition: border-color 0.3s ease;
+            outline: none;
+        }
+
+        select:focus, input:focus {
+            border-color: var(--primary);
+        }
+
+        .btn {
+            width: 100%;
+            padding: 1rem;
+            border: none;
+            border-radius: 0.5rem;
+            font-size: 1rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            margin-top: 2rem;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            gap: 0.5rem;
+        }
+
+        .btn-primary {
+            background: var(--primary);
+            color: white;
+            box-shadow: 0 4px 6px -1px rgba(59, 130, 246, 0.3);
+        }
+
+        .btn-primary:hover:not(:disabled) {
+            background: var(--primary-hover);
+            transform: translateY(-2px);
+            box-shadow: 0 10px 15px -3px rgba(59, 130, 246, 0.4);
+        }
+
+        .btn-primary:active:not(:disabled) {
+            transform: translateY(0);
+        }
+
+        .btn:disabled {
+            opacity: 0.7;
+            cursor: not-allowed;
+        }
+
+        .loader {
+            border: 3px solid rgba(255,255,255,0.3);
+            border-radius: 50%;
+            border-top: 3px solid white;
+            width: 20px;
+            height: 20px;
+            animation: spin 1s linear infinite;
+            display: none;
+        }
+
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+
+        #result-area {
+            display: none;
+            margin-top: 2rem;
+            animation: fadeIn 0.5s ease;
+        }
+
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        .btn-success {
+            background: var(--success);
+            color: white;
+            text-decoration: none;
+        }
+
+        .btn-success:hover {
+            background: #059669;
+            transform: translateY(-2px);
+        }
+
+        #file-name {
+            display: block;
+            margin-top: 1rem;
+            color: var(--primary);
+            font-weight: 600;
+            word-break: break-all;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <header>
+        <h1>Whisper AI Transcriber</h1>
+        <p class="subtitle">Bóc băng Audio thành file phụ đề .SRT dành cho Premiere Pro</p>
+    </header>
+
+    <main>
+        <form id="upload-form">
+            <div class="dropzone" id="dropzone">
+                <span class="dropzone-icon">🎙️</span>
+                <h3>Kéo thả file âm thanh vào đây</h3>
+                <p class="subtitle" style="margin-top: 0.5rem">hoặc click để chọn file (mp3, wav, m4a...)</p>
+                <input type="file" id="file-input" name="file" accept="audio/*,video/*" required>
+                <span id="file-name"></span>
+            </div>
+
+            <div class="settings">
+                <div class="form-group">
+                    <label>Ngôn ngữ</label>
+                    <select name="language" id="language">
+                        <option value="vi" selected>Tiếng Việt</option>
+                        <option value="en">Tiếng Anh</option>
+                        <option value="">Tự động phát hiện</option>
+                    </select>
+                </div>
+            </div>
+
+            <button type="submit" class="btn btn-primary" id="submit-btn" disabled>
+                <span id="btn-text">Bắt đầu bóc băng</span>
+                <div class="loader" id="loader"></div>
+            </button>
+        </form>
+
+        <div id="result-area">
+            <a href="#" id="download-link" class="btn btn-success" download="transcript.srt">
+                ⬇️ Tải xuống Subtitle (.SRT)
+            </a>
+            <div id="error-message" style="color: #ef4444; margin-top: 1rem; text-align: center; display: none;"></div>
+        </div>
+    </main>
+</div>
+
+<script>
+    const dropzone = document.getElementById('dropzone');
+    const fileInput = document.getElementById('file-input');
+    const fileNameSpan = document.getElementById('file-name');
+    const form = document.getElementById('upload-form');
+    const submitBtn = document.getElementById('submit-btn');
+    const btnText = document.getElementById('btn-text');
+    const loader = document.getElementById('loader');
+    const resultArea = document.getElementById('result-area');
+    const downloadLink = document.getElementById('download-link');
+    const errorMessage = document.getElementById('error-message');
+
+    // Handle Drag & Drop
+    dropzone.addEventListener('click', () => fileInput.click());
+    
+    ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
+        dropzone.addEventListener(eventName, preventDefaults, false);
+    });
+
+    function preventDefaults(e) {
+        e.preventDefault();
+        e.stopPropagation();
+    }
+
+    ['dragenter', 'dragover'].forEach(eventName => {
+        dropzone.addEventListener(eventName, () => dropzone.classList.add('dragover'), false);
+    });
+
+    ['dragleave', 'drop'].forEach(eventName => {
+        dropzone.addEventListener(eventName, () => dropzone.classList.remove('dragover'), false);
+    });
+
+    dropzone.addEventListener('drop', (e) => {
+        const dt = e.dataTransfer;
+        const files = dt.files;
+        if(files.length) {
+            fileInput.files = files;
+            updateFileName();
+        }
+    });
+
+    fileInput.addEventListener('change', updateFileName);
+
+    function updateFileName() {
+        if(fileInput.files.length > 0) {
+            fileNameSpan.textContent = "File đã chọn: " + fileInput.files[0].name;
+            submitBtn.disabled = false;
+        } else {
+            fileNameSpan.textContent = "";
+            submitBtn.disabled = true;
+        }
+        resultArea.style.display = 'none';
+        errorMessage.style.display = 'none';
+    }
+
+    form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        
+        const file = fileInput.files[0];
+        if(!file) return;
+
+        // UI Loading State
+        submitBtn.disabled = true;
+        btnText.textContent = 'Đang xử lý Whisper...';
+        loader.style.display = 'block';
+        resultArea.style.display = 'none';
+        errorMessage.style.display = 'none';
+
+        const formData = new FormData();
+        formData.append('file', file);
+        
+        const lang = document.getElementById('language').value;
+        if(lang) formData.append('language', lang);
+
+        try {
+            const response = await fetch('/transcribe', {
+                method: 'POST',
+                body: formData
+            });
+
+            if(!response.ok) {
+                throw new Error(`Lỗi Server: ${response.status} ${response.statusText}`);
+            }
+
+            const blob = await response.blob();
+            const url = window.URL.createObjectURL(blob);
+            
+            // Cập nhật link download
+            let originalName = file.name;
+            let baseName = originalName.substring(0, originalName.lastIndexOf('.')) || originalName;
+            
+            downloadLink.href = url;
+            downloadLink.download = `${baseName}.srt`;
+            
+            resultArea.style.display = 'block';
+            downloadLink.style.display = 'flex';
+            
+            // Xóa file input để sẵn sàng cho file khác nhưng giữ kết quả
+            form.reset();
+            fileNameSpan.textContent = "Xử lý thành công!";
+            fileNameSpan.style.color = "var(--success)";
+            
+        } catch (error) {
+            console.error(error);
+            errorMessage.textContent = error.message + " (Đảm bảo Whisper Docker của bạn đang bật ở port 8000)";
+            errorMessage.style.display = 'block';
+            resultArea.style.display = 'block';
+            downloadLink.style.display = 'none';
+            fileNameSpan.textContent = "";
+        } finally {
+            submitBtn.disabled = false;
+            btnText.textContent = 'Bắt đầu bóc băng';
+            loader.style.display = 'none';
+        }
+    });
+
+</script>
+</body>
+</html>

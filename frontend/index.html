@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TestiCut — Testimonial Auto Cut Tool</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- HEADER -->
+<header class="app-header">
+  <div class="header-inner">
+    <div class="logo">
+      <span class="logo-icon">🎬</span>
+      <span class="logo-text">TestiCut</span>
+      <span class="logo-sub">Testimonial Auto Cut</span>
+    </div>
+    <div class="header-right">
+      <div id="whisper-status" class="status-pill status-checking">
+        <span class="status-dot"></span> Whisper API…
+      </div>
+      <div id="gemini-status" class="status-pill status-checking">
+        <span class="status-dot"></span> Gemini API…
+      </div>
+      <select id="project-select" class="project-select">
+        <option value="">— Chọn project —</option>
+      </select>
+    </div>
+  </div>
+</header>
+
+<!-- STEPPER -->
+<div class="stepper" id="stepper">
+  <div class="step active" data-step="0" onclick="goStep(0)"><span class="step-num">0</span><span class="step-label">Setup</span></div>
+  <div class="step-line"></div>
+  <div class="step" data-step="1" onclick="goStep(1)"><span class="step-num">1</span><span class="step-label">Transcribe</span></div>
+  <div class="step-line"></div>
+  <div class="step" data-step="2" onclick="goStep(2)"><span class="step-num">2</span><span class="step-label">Review Sub</span></div>
+  <div class="step-line"></div>
+  <div class="step" data-step="3" onclick="goStep(3)"><span class="step-num">3</span><span class="step-label">Questions</span></div>
+  <div class="step-line"></div>
+  <div class="step" data-step="4" onclick="goStep(4)"><span class="step-num">4</span><span class="step-label">Match &amp; Review</span></div>
+  <div class="step-line"></div>
+  <div class="step" data-step="5" onclick="goStep(5)"><span class="step-num">5</span><span class="step-label">Export</span></div>
+</div>
+
+<!-- MAIN CONTENT -->
+<main class="main">
+
+  <!-- STEP 0: Project Setup -->
+  <section class="step-panel active" id="panel-0">
+    <div class="panel-header">
+      <h2>⚙️ Step 0 — Project Setup</h2>
+      <p>Upload file video/audio và đặt tên project. ffprobe sẽ tự đọc FPS.</p>
+    </div>
+    <div class="form-grid">
+      <div class="form-group">
+        <label>Project Name</label>
+        <input type="text" id="project-name" placeholder="vi_du_phong_van_01" class="input-field">
+      </div>
+      <div class="form-group">
+        <label>Override FPS <span class="hint">(để trống = auto detect)</span></label>
+        <input type="number" id="fps-override" placeholder="25.0" step="0.001" class="input-field">
+      </div>
+    </div>
+
+    <!-- OUTPUT LOCATION -->
+    <div class="output-mode-group">
+      <label class="form-group-label">Output Location</label>
+      <div class="radio-cards">
+        <label class="radio-card" for="mode-beside">
+          <input type="radio" id="mode-beside" name="output-mode" value="beside_source" checked onchange="onOutputModeChange()">
+          <div class="radio-card-inner">
+            <span class="radio-icon">📁</span>
+            <div>
+              <div class="radio-title">Cùng thư mục clip</div>
+              <div class="radio-desc">Tạo subfolder <code>TestiCut_&lt;tên project&gt;</code> ngay bên cạnh file gốc</div>
+            </div>
+          </div>
+        </label>
+        <label class="radio-card" for="mode-workspace">
+          <input type="radio" id="mode-workspace" name="output-mode" value="workspace" onchange="onOutputModeChange()">
+          <div class="radio-card-inner">
+            <span class="radio-icon">🗂</span>
+            <div>
+              <div class="radio-title">Workspace của app</div>
+              <div class="radio-desc">Lưu vào <code>TestiCut/workspace/&lt;project&gt;/</code></div>
+            </div>
+          </div>
+        </label>
+        <label class="radio-card" for="mode-custom">
+          <input type="radio" id="mode-custom" name="output-mode" value="custom" onchange="onOutputModeChange()">
+          <div class="radio-card-inner">
+            <span class="radio-icon">✏️</span>
+            <div>
+              <div class="radio-title">Tùy chọn thư mục</div>
+              <div class="radio-desc">Nhập đường dẫn output bất kỳ</div>
+            </div>
+          </div>
+        </label>
+      </div>
+      <div id="custom-output-wrapper" class="hidden" style="margin-top:10px">
+        <input type="text" id="custom-output-dir" placeholder="D:/output/projects" class="input-field mono-font">
+      </div>
+    </div>
+
+    <div class="dropzone" id="dropzone">
+      <div class="dropzone-inner">
+        <div class="dropzone-icon">📁</div>
+        <div class="dropzone-text">Kéo thả file vào đây hoặc <label for="file-input" class="browse-link">duyệt file</label></div>
+        <div class="dropzone-sub">MP4 · MOV · MXF · MTS · M2TS · MKV · AVI · MP3 · WAV · M4A</div>
+      </div>
+      <input type="file" id="file-input" accept=".mp4,.mov,.mxf,.avi,.mkv,.mts,.m2ts,.mp3,.wav,.m4a,.aac" hidden>
+    </div>
+
+    <div id="file-info" class="file-info hidden"></div>
+
+    <div class="form-group" style="margin-top:16px">
+      <label>Nhập đường dẫn file trực tiếp <span class="hint">(khuyến nghị cho MTS/MOV/MP4 lớn &gt;500MB)</span></label>
+      <input type="text" id="source-path" placeholder="F:/footage/interview.MTS hoặc F:/footage/clip.mp4" class="input-field mono-font">
+    </div>
+
+    <button class="btn btn-primary btn-lg" onclick="runSetup()">
+      ▶ Khởi tạo Project
+    </button>
+
+    <div id="meta-card" class="meta-card hidden">
+      <div class="meta-row"><span class="meta-key">FPS</span><span class="meta-val" id="meta-fps">—</span></div>
+      <div class="meta-row"><span class="meta-key">Duration</span><span class="meta-val" id="meta-dur">—</span></div>
+      <div class="meta-row"><span class="meta-key">Codec</span><span class="meta-val" id="meta-codec">—</span></div>
+      <div class="meta-row"><span class="meta-key">Resolution</span><span class="meta-val" id="meta-res">—</span></div>
+      <div class="meta-row"><span class="meta-key">Working Audio</span><span class="meta-val green">✓ Extracted</span></div>
+    </div>
+  </section>
+
+  <!-- STEP 1: Transcribe -->
+  <section class="step-panel" id="panel-1">
+    <div class="panel-header">
+      <h2>🎙 Step 1 — Transcribe</h2>
+      <p>Gửi audio đến Whisper Docker API → nhận raw.srt</p>
+    </div>
+    <div class="options-row">
+      <div class="info-item"><span class="info-lbl">Project</span><span class="info-val" id="s1-project">—</span></div>
+      <div class="info-item"><span class="info-lbl">Language</span>
+        <select id="s1-lang" class="select-sm">
+          <option value="vi">🇻🇳 Tiếng Việt</option>
+          <option value="en">🇺🇸 English</option>
+        </select>
+      </div>
+      <div class="info-item"><span class="info-lbl">Silence Threshold</span>
+        <select id="s1-threshold" class="select-sm" title="Điều chỉnh ngưỡng phát hiện tiếng ồn / im lặng">
+          <option value="-20dB">-20dB (nền yên tĩnh)</option>
+          <option value="-15dB" selected>-15dB (phỏng vấn có noise — khuynến dùng)</option>
+          <option value="-10dB">-10dB (tiếng nền mạnh)</option>
+        </select>
+      </div>
+    </div>
+    <button class="btn btn-primary btn-lg" onclick="runTranscribe()">
+      Bat dau Transcribe
+    </button>
+    <div id="s1-note" class="note-box">
+      API chỉ nhận: <code>file</code> + <code>response_format=srt</code> + <code>language</code><br>
+      <strong>Lưu ý:</strong> Nếu audio có nhiều đoạn im lặng dài, Whisper có thể hallucinate. Hãy trim bắt đầu/cuối clip trước khi đưa vào.<br>
+      ⏱ Audio ~17 phút thường mất 10-15 phút với large-v3
+    </div>
+  </section>
+
+  <!-- STEP 2: Review SRT -->
+  <section class="step-panel" id="panel-2">
+    <div class="panel-header">
+      <h2>✏️ Step 2 — Correct SRT với Gemini</h2>
+      <p>Gemini sẽ sửa lỗi chính tả, nhận diện câu hỏi/hallucination. Bạn có thể chỉnh thêm sau.</p>
+    </div>
+
+    <div class="options-row" style="margin-bottom:12px">
+      <div class="option-group" style="flex:1">
+        <label>Từ khóa / Tên riêng <span class="hint">(giúp Gemini viết đúng — cách nhau bằng dấu phẩy)</span></label>
+        <input type="text" id="s2-glossary"
+          class="input-field" style="height:36px;padding:6px 12px"
+          placeholder="INEC, Lê Xuân Trung Khánh, Macquarie, THPT Tân Hồng, Khánh Anh...">
+      </div>
+    </div>
+
+    <div class="form-group" style="margin-bottom:16px">
+      <label>Danh sách câu hỏi phỏng vấn <span class="hint">(tuỳ chọn — Gemini hiểu ngữ cảnh tốt hơn)</span></label>
+      <textarea id="s2-questions" class="input-field" rows="4"
+        style="resize:vertical;font-size:0.85em;padding:8px 12px"
+        placeholder="1. Em có thể tự giới thiệu bản thân không?&#10;2. Điều gì khiến em chọn Úc?&#10;3. ..."></textarea>
+    </div>
+
+    <button class="btn btn-primary" onclick="runCorrect()">🤖 Chạy Gemini Correction</button>
+
+    <div class="srt-toolbar" style="margin-top:16px">
+      <button class="btn btn-sm" onclick="loadSRT()">🔄 Reload SRT</button>
+      <button class="btn btn-sm btn-success" onclick="saveSRT()">💾 Save Changes</button>
+      <span class="srt-count" id="srt-count"></span>
+    </div>
+    <div id="summary-box" class="summary-box hidden">
+      <h4>📝 Tóm tắt nội dung (Gemini)</h4>
+      <div id="summary-text"></div>
+    </div>
+    <textarea id="srt-editor" class="srt-editor" placeholder="SRT content sẽ hiện ở đây sau khi Correct..."></textarea>
+  </section>
+
+  <!-- STEP 3: Questions -->
+  <section class="step-panel" id="panel-3">
+    <div class="panel-header">
+      <h2>❓ Step 3 — Nhập Câu Hỏi</h2>
+      <p>Nhập danh sách câu hỏi phỏng vấn. LLM sẽ tìm đoạn trả lời tương ứng.</p>
+    </div>
+
+    <div class="options-row">
+      <div class="option-group">
+        <label>Filler option</label>
+        <select id="filler-option" class="select-sm">
+          <option value="mark_only">Mark only (đánh dấu, không xóa)</option>
+          <option value="keep_all">Keep all (giữ hết)</option>
+          <option value="exclude_heavy">Exclude heavy (xóa đoạn nhiều filler)</option>
+        </select>
+      </div>
+      <div class="option-group">
+        <label>IQ option</label>
+        <select id="iq-option" class="select-sm">
+          <option value="answer_only">Answer only (chỉ câu trả lời)</option>
+          <option value="include_question">Include question (kèm câu hỏi)</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="questions-header">
+      <h4>Danh sách câu hỏi</h4>
+      <div class="q-actions">
+        <button class="btn btn-sm" onclick="addQuestion()">＋ Thêm câu hỏi</button>
+        <button class="btn btn-sm" onclick="importQFile()">📂 Import file .txt</button>
+        <input type="file" id="q-file-input" accept=".txt,.json" hidden onchange="handleQFileImport(event)">
+      </div>
+    </div>
+
+    <div id="questions-list" class="questions-list">
+      <!-- Questions rendered here -->
+    </div>
+
+    <button class="btn btn-primary btn-lg" onclick="runMatch()">
+      🔍 Match Q&amp;A với Gemini
+    </button>
+  </section>
+
+  <!-- STEP 4: Review Markers -->
+  <section class="step-panel" id="panel-4">
+    <div class="panel-header">
+      <h2>🎯 Step 4 — Review Markers</h2>
+      <p>Xem kết quả phân tích của Gemini. Chỉnh IN/OUT hoặc thay đổi include_in_export nếu cần.</p>
+    </div>
+    <div class="markers-toolbar">
+      <button class="btn btn-sm" onclick="loadMarkers()">🔄 Reload</button>
+      <button class="btn btn-sm btn-success" onclick="saveMarkers()">💾 Save Markers</button>
+      <div class="legend">
+        <span class="leg-item"><span class="dot" style="background:#16a34a"></span> best_take/clean</span>
+        <span class="leg-item"><span class="dot" style="background:#ca8a04"></span> filler_heavy</span>
+        <span class="leg-item"><span class="dot" style="background:#dc2626"></span> retry_rejected</span>
+        <span class="leg-item"><span class="dot" style="background:#6b7280"></span> interviewer_q</span>
+      </div>
+    </div>
+    <div id="markers-view" class="markers-view">
+      <p class="placeholder">Markers sẽ xuất hiện sau khi chạy Step 3...</p>
+    </div>
+  </section>
+
+  <!-- STEP 5: Export -->
+  <section class="step-panel" id="panel-5">
+    <div class="panel-header">
+      <h2>📤 Step 5 — Export</h2>
+      <p>Xuất FCP7 XML + sequence.srt cho Premiere Pro, và HTML report cho CapCut.</p>
+    </div>
+    <div class="export-cards">
+      <div class="export-card">
+        <div class="export-icon">🎞</div>
+        <div class="export-info">
+          <div class="export-title">Premiere Pro</div>
+          <div class="export-desc">FCP7 XML (reference-based) + sequence.srt đã re-timed</div>
+        </div>
+        <button class="btn btn-primary" onclick="runExport()">Export</button>
+      </div>
+    </div>
+
+    <div id="export-results" class="export-results hidden">
+      <h4>📁 Files đã xuất:</h4>
+      <div id="export-file-list"></div>
+    </div>
+  </section>
+
+  <!-- PROGRESS LOG (shared) -->
+  <div class="progress-box" id="progress-box">
+    <div class="progress-header">
+      <span id="progress-title">Log</span>
+      <button class="btn-clear" onclick="clearLog()">✕</button>
+    </div>
+    <div id="progress-log" class="progress-log"></div>
+  </div>
+
+</main>
+
+<script src="app.js"></script>
+</body>
+</html>
