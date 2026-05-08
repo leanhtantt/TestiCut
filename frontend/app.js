@@ -38,7 +38,7 @@ function goStep(n) {
   });
   // Load data when switching to certain panels
   if (n === 2) { loadSRT(); loadSummary(); }
-  if (n === 4) loadMarkers();
+  if (n === 3) loadMarkers();
 }
 
 function nextStep() { goStep(currentStep + 1); }
@@ -64,14 +64,43 @@ async function checkGeminiHealth() {
     const r = await fetch("/api/gemini/health");
     const d = await r.json();
     pill.className = "status-pill " + (d.online ? "status-online" : "status-offline");
-    const label = d.online
-      ? `Gemini ✓ <span style="font-size:0.75em;opacity:0.75">${(d.model || "").replace("gemini-","").replace("-preview","")}</span>`
-      : "Gemini Offline";
-    pill.innerHTML = `<span class="status-dot"></span> ${label}`;
+    pill.innerHTML = `<span class="status-dot"></span> ${d.online ? "Gemini ✓" : "Gemini Offline"}`;
     pill.title = d.message || "";
+    
+    // Sync dropdown with current backend model
+    if (d.model) {
+      const sel = document.getElementById("gemini-model-select");
+      if (sel && sel.value !== d.model) {
+        // If the model is not in the list, add it
+        if (!Array.from(sel.options).find(o => o.value === d.model)) {
+          const opt = document.createElement("option");
+          opt.value = d.model;
+          opt.textContent = d.model;
+          sel.appendChild(opt);
+        }
+        sel.value = d.model;
+      }
+    }
   } catch {
     pill.className = "status-pill status-offline";
     pill.innerHTML = `<span class="status-dot"></span> Gemini Offline`;
+  }
+}
+
+async function changeGeminiModel(model) {
+  const pill = document.getElementById("gemini-status");
+  pill.className = "status-pill status-checking";
+  pill.innerHTML = `<span class="status-dot"></span> Switching...`;
+  try {
+    await fetch("/api/gemini/model", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model })
+    });
+    await checkGeminiHealth();
+  } catch (e) {
+    console.error(e);
+    await checkGeminiHealth();
   }
 }
 
@@ -80,7 +109,10 @@ async function loadProjectList() {
   const r = await fetch("/api/projects");
   const d = await r.json();
   const sel = document.getElementById("project-select");
-  sel.innerHTML = `<option value="">— Chọn project —</option>`;
+  sel.innerHTML = `
+    <option value="">— Chọn project —</option>
+    <option value="__new__">[+] Tạo Project Mới</option>
+  `;
   d.projects.forEach(p => {
     const opt = document.createElement("option");
     const name = typeof p === "string" ? p : p.name;
@@ -93,11 +125,91 @@ async function loadProjectList() {
   });
 }
 
-function loadProject(name) {
-  currentProject = name;
-  document.getElementById("project-name").value = name;
-  document.getElementById("s1-project").textContent = name;
-  log(`Loaded project: ${name}`, "ok");
+function handleProjectSelect(val) {
+  if (val === "__new__") {
+    createNewProject();
+  } else if (val) {
+    loadProject(val);
+  }
+}
+
+function createNewProject() {
+  currentProject = "";
+  document.getElementById("project-select").value = "";
+  
+  // Clear Setup inputs
+  document.getElementById("project-name").value = "";
+  document.getElementById("fps-override").value = "";
+  document.getElementById("source-path").value = "";
+  document.getElementById("file-info").textContent = "";
+  document.getElementById("file-info").classList.add("hidden");
+  window._selectedFile = null;
+  document.getElementById("meta-card").classList.add("hidden");
+  
+  // Reset Step 2
+  document.getElementById("s2-glossary").value = "";
+  document.getElementById("s2-questions").value = "";
+  document.getElementById("srt-editor").value = "";
+  document.getElementById("srt-count").textContent = "";
+  document.getElementById("words-status").textContent = "";
+  document.getElementById("summary-text").textContent = "";
+  
+  // Clear Step 3 (Review & Edit)
+  document.getElementById("s1-project").textContent = "—";
+  document.getElementById("markers-view").innerHTML = '<p class="placeholder">Markers sẽ xuất hiện sau khi chạy Step 2 AI Analysis...</p>';
+  document.getElementById("questions-list").innerHTML = "";
+  
+  goStep(0);
+  log("Tạo project mới — form đã được clear", "ok");
+}
+
+async function loadProject(name) {
+  try {
+    const r = await fetch(`/api/project/${name}`);
+    const d = await r.json();
+    if (d.error) throw new Error(d.error);
+    
+    const c = d.config;
+    currentProject = name;
+    
+    // Setup inputs
+    document.getElementById("project-name").value = name;
+    document.getElementById("s1-project").textContent = name;
+    
+    if (c.fps_override) {
+      document.getElementById("fps-override").value = c.fps_override;
+    }
+    
+    showMetaCard(c);
+    
+    // Output mode
+    if (c.output_mode) {
+      const modeRadio = document.querySelector(`input[name='output-mode'][value='${c.output_mode}']`);
+      if (modeRadio) modeRadio.checked = true;
+      if (c.output_mode === "custom" && c.project_dir) {
+        document.getElementById("custom-output-dir").value = c.project_dir;
+      }
+      onOutputModeChange();
+    }
+    
+    // Output type
+    if (c.output_type) {
+      const typeRadio = document.querySelector(`input[name='output-type'][value='${c.output_type}']`);
+      if (typeRadio) typeRadio.checked = true;
+      const s2sel = document.getElementById("s2-output-type");
+      if (s2sel) s2sel.value = c.output_type;
+      updateOutputTypeBadge();
+    }
+    
+    // Restore data if available
+    loadSRT();
+    loadSummary();
+    loadMarkers();
+    
+    log(`Loaded project: ${name}`, "ok");
+  } catch (err) {
+    log(`Lỗi khi load project: ${err.message}`, "err");
+  }
 }
 
 // ─── Output Mode ────────────────────────────────────────────────
@@ -137,8 +249,24 @@ function handleFileSelect(file) {
   window._selectedFile = file;
 }
 
+// ─── Button Loading Helper ─────────────────────────────────
+function _setLoading(btnEl, loading, loadingText = "Đang xử lý...") {
+  if (!btnEl) return;
+  if (loading) {
+    btnEl.dataset.origHtml = btnEl.innerHTML;
+    btnEl.innerHTML = `<span class="btn-spinner"></span>&nbsp;${loadingText}`;
+    btnEl.disabled = true;
+  } else {
+    if (btnEl.dataset.origHtml) btnEl.innerHTML = btnEl.dataset.origHtml;
+    btnEl.disabled = false;
+  }
+}
+
 // ─── Phase 0: Setup ───────────────────────────────────────
 async function runSetup() {
+  const btn = document.querySelector("#panel-0 .btn-primary");
+  if (btn?.disabled) return;  // prevent double-click
+
   const projectName = document.getElementById("project-name").value.trim();
   const fpsOverride = document.getElementById("fps-override").value.trim();
   const sourcePath = document.getElementById("source-path").value.trim();
@@ -147,8 +275,9 @@ async function runSetup() {
 
   if (!projectName) { alert("Vui lòng nhập Project Name"); return; }
   if (!window._selectedFile && !sourcePath) { alert("Vui lòng chọn file hoặc nhập đường dẫn"); return; }
-  if (outputMode === "custom" && !customOutputDir) { alert("Vui lòng nhập đường dẫn output"); return; }
+  if (outputMode === "custom" && !customOutputDir) { alert("Vui lòng nhập đường dận output"); return; }
 
+  _setLoading(btn, true, "Khởi tạo...");
   setProgressTitle("Setup project...");
 
   const fd = new FormData();
@@ -158,11 +287,17 @@ async function runSetup() {
   if (sourcePath) fd.append("source_path", sourcePath);
   fd.append("output_mode", outputMode);
   if (customOutputDir) fd.append("custom_output_dir", customOutputDir);
+  // Output type
+  const outputType = document.querySelector("input[name='output-type']:checked")?.value || "testimonial";
+  fd.append("output_type", outputType);
 
   const r = await fetch("/api/setup", { method: "POST", body: fd });
   const d = await r.json();
 
-  if (!d.task_id) { log("Setup failed: " + (d.error || "unknown"), "err"); return; }
+  if (!d.task_id) {
+    _setLoading(btn, false);
+    log("Setup failed: " + (d.error || "unknown"), "err"); return;
+  }
 
   currentProject = d.project_name || projectName;
   document.getElementById("s1-project").textContent = currentProject;
@@ -174,7 +309,15 @@ async function runSetup() {
       currentProject = c.project_name;
       loadProjectList();
     }
+    if (task.status === "done" || task.status === "error") {
+      _setLoading(btn, false);
+    }
     if (task.status === "done") {
+      // Sync output type badge in Step 2
+      const savedType = task.config?.output_type || "testimonial";
+      const s2sel = document.getElementById("s2-output-type");
+      if (s2sel) s2sel.value = savedType;
+      updateOutputTypeBadge();
       goStep(1);
       log("✓ Project setup complete — proceed to Transcribe", "ok");
     }
@@ -202,6 +345,23 @@ function showMetaCard(c) {
   dirRow.appendChild(row);
 }
 
+// ─── Output Type Badge ──────────────────────────────
+
+const OUTPUT_TYPE_META = {
+  testimonial: { icon: "💬", label: "Testimonial" },
+  review:      { icon: "⭐",    label: "Review" },
+  experience:  { icon: "📖",    label: "Kinh nghiệm" },
+  highlight:   { icon: "✨",    label: "Tổng hợp" },
+};
+
+function updateOutputTypeBadge() {
+  const sel = document.getElementById("s2-output-type");
+  if (!sel) return;
+  const meta = OUTPUT_TYPE_META[sel.value] || OUTPUT_TYPE_META.testimonial;
+  document.getElementById("s2-type-icon").textContent  = meta.icon;
+  document.getElementById("s2-type-label").textContent = meta.label;
+}
+
 // ─── Phase 1: Transcribe ──────────────────────────────────
 async function runTranscribe() {
   if (!currentProject) { alert("Chưa có project"); return; }
@@ -224,13 +384,78 @@ async function runTranscribe() {
 
   pollTask(d.task_id, (task) => {
     if (task.status === "done") {
+      loadSRT();  // Load raw.srt for preview
       goStep(2);
-      log("Transcription done — reviewing SRT", "ok");
+      log("Transcription done — proceed to AI Analysis", "ok");
     }
   });
 }
 
-// ─── Phase 2: Review SRT ──────────────────────────────────
+// ─── Phase 2: AI Analysis ─────────────────────────────────
+async function runAnalyze() {
+  if (!currentProject) { alert("Chưa có project"); return; }
+
+  const outputType = document.getElementById("s2-output-type")?.value || "testimonial";
+  const glossary   = document.getElementById("s2-glossary")?.value.trim() || "";
+  const qCtx       = document.getElementById("s2-questions")?.value.trim() || "";
+  const targetSec  = parseInt(document.getElementById("s2-target-duration")?.value || "210");
+
+  setProgressTitle(`🤖 Analyzing (${OUTPUT_TYPE_META[outputType]?.label || outputType}) — 3 passes...`);
+
+  const r = await fetch("/api/analyze", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      project_name: currentProject,
+      output_type: outputType,
+      glossary,
+      questions_context: qCtx,
+      target_duration_sec: targetSec,
+    }),
+  });
+  const d = await r.json();
+  if (d.error) { log(d.error, "err"); return; }
+
+  pollTask(d.task_id, (task) => {
+    if (task.status === "done") {
+      loadMarkers();
+      loadSummary();
+      goStep(3);  // Go to Review & Edit step
+      if (task.extra?.segments) {
+        const dur = task.extra.duration || 0;
+        const m = Math.floor(dur / 60), s = Math.round(dur % 60);
+        log(`✓ Analysis complete: ${task.extra.segments} segments, ${m}:${String(s).padStart(2,"0")} total`, "ok");
+      }
+    }
+  });
+}
+
+async function refreshWords() {
+  if (!currentProject) { alert("Chưa có project"); return; }
+  const btn = document.getElementById("btn-refresh-words");
+  _setLoading(btn, true, "Fetching...");
+  setProgressTitle("🔤 Fetching word timestamps...");
+
+  const r = await fetch("/api/refresh-words", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ project_name: currentProject }),
+  });
+  const d = await r.json();
+  if (d.error) { _setLoading(btn, false); log(d.error, "err"); return; }
+
+  pollTask(d.task_id, (task) => {
+    if (task.status === "done" || task.status === "error") {
+      _setLoading(btn, false);
+    }
+    if (task.status === "done") {
+      const wc = task.extra?.words || 0;
+      document.getElementById("words-status").textContent = `✓ ${wc} words — word-level precision`;
+      log(`✓ Word timestamps updated: ${wc} words`, "ok");
+    }
+  });
+}
+
 async function loadSRT() {
   if (!currentProject) return;
   const r = await fetch(`/api/srt/${currentProject}`);
@@ -248,7 +473,9 @@ async function loadSummary() {
   const d = await r.json();
   if (d.summary) {
     document.getElementById("summary-text").textContent = d.summary;
-    document.getElementById("summary-box").classList.remove("hidden");
+    // Auto-open the details element
+    const det = document.getElementById("summary-details");
+    if (det) det.open = true;
   }
 }
 
@@ -356,6 +583,50 @@ function handleQFileImport(event) {
   reader.readAsText(file, "utf-8");
 }
 
+async function suggestQuestions() {
+  if (!currentProject) { alert("Chưa có project"); return; }
+  setProgressTitle("🧠 Đề xuất câu hỏi từ nội dung...");
+
+  const r = await fetch("/api/suggest-questions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ project_name: currentProject }),
+  });
+  const d = await r.json();
+  if (d.error) { log(d.error, "err"); return; }
+
+  pollTask(d.task_id, (task) => {
+    if (task.status === "done" && task.extra?.questions) {
+      // Replace current question list with suggestions
+      questions = task.extra.questions.map((text, i) => ({
+        id: `Q${String(i + 1).padStart(2, "0")}`,
+        text,
+      }));
+      renderQuestions();
+      log(`✓ Đề xuất ${questions.length} câu hỏi từ nội dung`, "ok");
+    }
+  });
+}
+
+function exportQuestions() {
+  // Sync current textarea values
+  document.querySelectorAll(".q-input").forEach((el, i) => {
+    if (questions[i]) questions[i].text = el.value.trim();
+  });
+  const validQ = questions.filter(q => q.text.length > 2);
+  if (validQ.length === 0) { alert("Chưa có câu hỏi để xuất"); return; }
+
+  const content = validQ.map((q, i) => `${i + 1}. ${q.text}`).join("\n");
+  const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${currentProject || "questions"}_questions.txt`;
+  a.click();
+  URL.revokeObjectURL(url);
+  log(`✓ Xuất ${validQ.length} câu hỏi ra file`, "ok");
+}
+
 async function runMatch() {
   if (!currentProject) { alert("Chưa có project"); return; }
   // Sync textarea values to questions array
@@ -382,7 +653,7 @@ async function runMatch() {
 
   pollTask(d.task_id, (task) => {
     if (task.status === "done") {
-      goStep(4);
+      goStep(3);
       log("✓ Q&A matching done — review markers", "ok");
     }
   });
@@ -408,7 +679,7 @@ async function loadMarkers() {
 function renderMarkers() {
   const view = document.getElementById("markers-view");
   if (!markers || !markers.questions || markers.questions.length === 0) {
-    view.innerHTML = `<p class="placeholder">Không có markers. Chạy Step 3 trước.</p>`;
+    view.innerHTML = `<p class="placeholder">Không có markers. Chạy Step 2 AI Analysis trước.</p>`;
     return;
   }
 
@@ -495,10 +766,9 @@ async function saveMarkers() {
   log("Markers saved ✓", "ok");
 }
 
-// ─── Phase 5: Export ──────────────────────────────────────
+// ─── Phase 4: Export ──────────────────────────────────────
 async function runExport() {
   if (!currentProject) { alert("Chưa có project"); return; }
-  // Save markers first
   if (markers) await saveMarkers();
 
   setProgressTitle("📤 Exporting XML + SRT + Report...");
@@ -514,9 +784,30 @@ async function runExport() {
   pollTask(d.task_id, (task) => {
     if (task.status === "done") {
       showExportResults();
+      showExportDuration();
       log("✓ Export complete!", "ok");
     }
   });
+}
+
+function showExportDuration() {
+  if (!markers || !markers.questions) return;
+  let totalSec = 0, segCount = 0;
+  markers.questions.forEach(q => {
+    (q.segments || []).forEach(seg => {
+      if (seg.include_in_export) {
+        const dur = (seg.out_seconds || 0) - (seg.in_seconds || 0);
+        if (dur > 0) { totalSec += dur; segCount++; }
+      }
+    });
+  });
+  if (segCount === 0) return;
+  const m = Math.floor(totalSec / 60);
+  const s = Math.round(totalSec % 60);
+  document.getElementById("export-duration-val").textContent =
+    `${m}:${String(s).padStart(2,"0")} (${totalSec.toFixed(1)}s)`;
+  document.getElementById("export-seg-count").textContent = `${segCount} đoạn`;
+  document.getElementById("export-duration-row").classList.remove("hidden");
 }
 
 function showExportResults() {
@@ -566,7 +857,11 @@ function pollTask(taskId, onUpdate) {
   }, 1500);
 }
 
-// ─── Log ──────────────────────────────────────────────────
+// ─── Log ─────────────────────────────────────────────
+function toggleLog() {
+  document.getElementById("progress-box").classList.toggle("open");
+}
+
 function log(msg, type = "") {
   const el = document.getElementById("progress-log");
   const line = document.createElement("div");
@@ -577,10 +872,63 @@ function log(msg, type = "") {
   line.textContent = `[${now}] ${msg}`;
   el.appendChild(line);
   el.scrollTop = el.scrollHeight;
+  // Auto-open drawer on new log
+  document.getElementById("progress-box").classList.add("open");
 }
 
-function clearLog() { document.getElementById("progress-log").innerHTML = ""; }
+function clearLog() {
+  document.getElementById("progress-log").innerHTML = "";
+}
 
 function setProgressTitle(title) {
   document.getElementById("progress-title").textContent = title;
+}
+
+// ─── AI Content Generation ──────────────────────────
+let _savedDescPath = null;
+
+async function runGenerateContent() {
+  if (!currentProject) { alert("Chưa có project"); return; }
+  setProgressTitle("✨ Generating content with Gemini...");
+
+  // Reuse glossary from Step 2 if available
+  const glossary = document.getElementById("s2-glossary")?.value.trim() || "";
+
+  const r = await fetch("/api/generate-content", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ project_name: currentProject, glossary }),
+  });
+  const d = await r.json();
+  if (d.error) { log(d.error, "err"); return; }
+
+  pollTask(d.task_id, (task) => {
+    if (task.status === "done" && task.extra) {
+      const out = task.extra.full_desc || task.extra.raw || "";
+      document.getElementById("content-output").value = out;
+      document.getElementById("content-result").classList.remove("hidden");
+      _savedDescPath = null; // reset save state
+      log("✓ Content generated!", "ok");
+    }
+  });
+}
+
+function copyContent() {
+  const ta = document.getElementById("content-output");
+  ta.select();
+  document.execCommand("copy");
+  log("Copied to clipboard ✓", "ok");
+}
+
+async function saveContent() {
+  if (!currentProject) return;
+  const content = document.getElementById("content-output").value;
+  const r = await fetch(`/api/save-desc/${currentProject}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ content }),
+  });
+  const d = await r.json();
+  if (d.ok) log("✓ Lưu desc.txt thành công", "ok");
+  else log("Lỗi lưu: " + (d.error || "?"), "err");
 }

@@ -136,11 +136,20 @@ def _build_fcp7_xml(
         if not qsegs:
             continue
 
-        # Calculate total duration for this sequence
-        total_frames = sum(
-            seconds_to_frames(s.get("out_seconds", 0) - s.get("in_seconds", 0), fps)
-            for s in qsegs
-        )
+        # Pre-compute frame values and FILTER OUT zero-length segments
+        qsegs_frames = []
+        for seg in qsegs:
+            seg_in_f  = seconds_to_frames(seg.get("in_seconds",  0), fps)
+            seg_out_f = seconds_to_frames(seg.get("out_seconds", 0), fps)
+            dur_f = seg_out_f - seg_in_f
+            if dur_f > 0:   # skip zero-length clips — Premiere rejects them
+                qsegs_frames.append((seg, seg_in_f, seg_out_f, dur_f))
+
+        if not qsegs_frames:
+            continue   # entire Q has no usable frames — skip the sequence
+
+        # Duration = sum of frame-quantized durations (avoids rounding drift)
+        total_frames = sum(d for _, _, _, d in qsegs_frames)
         seq_id = qid.lower().replace(" ", "_")
 
         lines += [
@@ -164,10 +173,7 @@ def _build_fcp7_xml(
         ]
 
         tl_cursor = 0
-        for si, seg in enumerate(qsegs, start=1):
-            seg_in_f = seconds_to_frames(seg.get("in_seconds", 0), fps)
-            seg_out_f = seconds_to_frames(seg.get("out_seconds", 0), fps)
-            dur_f = seg_out_f - seg_in_f
+        for si, (seg, seg_in_f, seg_out_f, dur_f) in enumerate(qsegs_frames, start=1):
             label = seg.get("label", f"A{si:02d}")
             clip_id = f"{seq_id}-v-{si}"
 
@@ -194,10 +200,7 @@ def _build_fcp7_xml(
         ]
 
         tl_cursor = 0
-        for si, seg in enumerate(qsegs, start=1):
-            seg_in_f = seconds_to_frames(seg.get("in_seconds", 0), fps)
-            seg_out_f = seconds_to_frames(seg.get("out_seconds", 0), fps)
-            dur_f = seg_out_f - seg_in_f
+        for si, (seg, seg_in_f, seg_out_f, dur_f) in enumerate(qsegs_frames, start=1):
             label = seg.get("label", f"A{si:02d}")
             clip_id = f"{seq_id}-a1-{si}"
 
@@ -226,7 +229,22 @@ def _build_fcp7_xml(
 
     # ── MASTER sequence (all export segments + markers) ──
     if export_segments:
-        total_master_frames = seconds_to_frames(export_segments[-1]["timeline_end"], fps)
+        # Pre-compute frame values for master, filtering zero-length
+        master_frames = []
+        for seg in export_segments:
+            seg_in_f  = seconds_to_frames(seg.get("in_seconds",  0), fps)
+            seg_out_f = seconds_to_frames(seg.get("out_seconds", 0), fps)
+            dur_f = seg_out_f - seg_in_f
+            if dur_f > 0:
+                master_frames.append((seg, seg_in_f, seg_out_f, dur_f))
+
+        if not master_frames:
+            lines += ['', '    </children>', '  </project>', '</xmeml>', '']
+            return "\n".join(lines)
+
+        # Duration = sum of frame-quantized durations (avoids rounding drift)
+        total_master_frames = sum(d for _, _, _, d in master_frames)
+
         lines += [
             '',
             '      <!-- MASTER sequence: all Q&A in order -->',
@@ -247,66 +265,65 @@ def _build_fcp7_xml(
             f'            <track>',
         ]
 
-        for mi, seg in enumerate(export_segments, start=1):
-            seg_in_f = seconds_to_frames(seg.get("in_seconds", 0), fps)
-            seg_out_f = seconds_to_frames(seg.get("out_seconds", 0), fps)
-            tl_start_f = seconds_to_frames(seg["timeline_start"], fps)
-            tl_end_f = seconds_to_frames(seg["timeline_end"], fps)
+        tl_cursor = 0
+        for mi, (seg, seg_in_f, seg_out_f, dur_f) in enumerate(master_frames, start=1):
             label = seg.get("label", f"A{mi:02d}")
             qid = seg["question_id"]
 
             lines += [
                 f'              <clipitem id="master-v-{mi}">',
                 f'                <name>{qid} | {label} — {seg["question_text"][:40]}</name>',
+                f'                <duration>{dur_f}</duration>',
                 f'                <rate><timebase>{tb}</timebase><ntsc>{ntsc}</ntsc></rate>',
-                f'                <start>{tl_start_f}</start>',
-                f'                <end>{tl_end_f}</end>',
+                f'                <start>{tl_cursor}</start>',
+                f'                <end>{tl_cursor + dur_f}</end>',
                 f'                <in>{seg_in_f}</in>',
                 f'                <out>{seg_out_f}</out>',
                 f'                <masterclipid>masterclip-1</masterclipid>',
                 f'                <file id="file-1"/>',
                 f'              </clipitem>',
             ]
+            tl_cursor += dur_f
 
         lines += ['            </track>', '          </video>', '          <audio>', '            <track>']
 
-        for mi, seg in enumerate(export_segments, start=1):
-            seg_in_f = seconds_to_frames(seg.get("in_seconds", 0), fps)
-            seg_out_f = seconds_to_frames(seg.get("out_seconds", 0), fps)
-            tl_start_f = seconds_to_frames(seg["timeline_start"], fps)
-            tl_end_f = seconds_to_frames(seg["timeline_end"], fps)
-            qid = seg["question_id"]
+        tl_cursor = 0
+        for mi, (seg, seg_in_f, seg_out_f, dur_f) in enumerate(master_frames, start=1):
             label = seg.get("label", f"A{mi:02d}")
+            qid = seg["question_id"]
 
             lines += [
                 f'              <clipitem id="master-a1-{mi}">',
                 f'                <name>{qid} | {label}</name>',
+                f'                <duration>{dur_f}</duration>',
                 f'                <rate><timebase>{tb}</timebase><ntsc>{ntsc}</ntsc></rate>',
-                f'                <start>{tl_start_f}</start><end>{tl_end_f}</end>',
+                f'                <start>{tl_cursor}</start><end>{tl_cursor + dur_f}</end>',
                 f'                <in>{seg_in_f}</in><out>{seg_out_f}</out>',
                 f'                <masterclipid>masterclip-1</masterclipid>',
                 f'                <file id="file-1"/>',
                 f'                <sourcetrack><mediatype>audio</mediatype><trackindex>1</trackindex></sourcetrack>',
                 f'              </clipitem>',
             ]
+            tl_cursor += dur_f
 
         lines += ['            </track>', '          </audio>']
 
-        # Sequence markers
+        # Sequence markers — use accumulated frame positions (consistent with clip start values)
         lines.append('          <!-- Markers at each question boundary -->')
         seen_q = set()
-        for seg in export_segments:
+        tl_cursor = 0
+        for seg, seg_in_f, seg_out_f, dur_f in master_frames:
             qid = seg["question_id"]
             if qid not in seen_q:
                 seen_q.add(qid)
-                marker_frame = seconds_to_frames(seg["timeline_start"], fps)
                 qtext_short = seg["question_text"][:60]
                 lines += [
                     f'          <marker>',
                     f'            <name>{qid} — {qtext_short}</name>',
-                    f'            <in>{marker_frame}</in>',
+                    f'            <in>{tl_cursor}</in>',
                     f'          </marker>',
                 ]
+            tl_cursor += dur_f
 
         lines += ['        </media>', '      </sequence>']
 
@@ -506,7 +523,7 @@ def run_export(
 
     # Load corrected SRT
     if not os.path.exists(corrected_srt_path):
-        return False, f"corrected.srt not found: {corrected_srt_path}"
+        return False, f"SRT file not found: {corrected_srt_path}"
     corrected_entries = parse_srt_file(corrected_srt_path)
 
     # Build export segments (ordered, with timeline positions)

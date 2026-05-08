@@ -35,17 +35,27 @@ def _progress(tid: str, msg: str):
         _tasks[tid]["messages"].append(msg)
 
 
-def _finish(tid: str, ok: bool, msg: str):
+def _finish(tid: str, ok: bool, msg: str, extra: dict = None):
     if tid in _tasks:
         _tasks[tid]["status"] = "done" if ok else "error"
         _tasks[tid]["messages"].append(msg)
         if not ok:
             _tasks[tid]["error"] = msg
+        if extra:
+            _tasks[tid]["extra"] = extra
 
 
 def _load_config(project_name: str) -> dict | None:
     from project_setup import load_project
     return load_project(project_name, WORKSPACE_DIR)
+
+
+def _get_fallback_srt(config: dict) -> str:
+    """Return path to corrected_srt if exists, else fallback to raw_srt."""
+    p = config.get("corrected_srt", "")
+    if not os.path.exists(p):
+        return config.get("raw_srt", "")
+    return p
 
 
 # ─── Static / UI ────────────────────────────────────────
@@ -62,6 +72,14 @@ def list_projects():
     from project_setup import list_projects
     projects = list_projects(WORKSPACE_DIR)
     return jsonify({"projects": projects})
+
+
+@app.route("/api/project/<name>", methods=["GET"])
+def get_project(name):
+    config = _load_config(name)
+    if not config:
+        return jsonify({"error": "Project not found"}), 404
+    return jsonify({"config": config})
 
 
 # ─── Phase 0: Setup ─────────────────────────────────────
@@ -82,8 +100,9 @@ def setup():
     project_name = request.form.get("project_name", "").strip()
     fps_override_str = request.form.get("fps_override", "")
     fps_override = float(fps_override_str) if fps_override_str else None
-    output_mode = request.form.get("output_mode", "workspace")  # NEW
-    custom_output_dir = request.form.get("custom_output_dir", "").strip()  # NEW
+    output_mode = request.form.get("output_mode", "workspace")
+    custom_output_dir = request.form.get("custom_output_dir", "").strip()
+    output_type = request.form.get("output_type", "testimonial").strip()
 
     # Source file: either uploaded or path provided
     source_path = request.form.get("source_path", "").strip()
@@ -110,6 +129,7 @@ def setup():
             fps_override=fps_override,
             output_mode=output_mode,
             custom_output_dir=custom_output_dir,
+            output_type=output_type,
             progress_callback=lambda m: _progress(tid, m),
         )
         _finish(tid, result["success"], result.get("error", "Setup complete"))
@@ -121,6 +141,47 @@ def setup():
 
     threading.Thread(target=run, daemon=True).start()
     return jsonify({"task_id": tid, "project_name": project_name})
+
+
+# ─── Phase 2-NEW: AI Analyze (word-timestamp based) ────
+
+@app.route("/api/analyze", methods=["POST"])
+def analyze_route():
+    from analyze import run_analyze
+    data = request.json or {}
+    project_name = data.get("project_name")
+    config = _load_config(project_name)
+    if not config:
+        return jsonify({"error": "Project not found"}), 404
+
+    output_type = data.get("output_type") or config.get("output_type", "testimonial")
+    glossary = data.get("glossary", "")
+    questions_context = data.get("questions_context", "")
+    target_duration_sec = int(data.get("target_duration_sec", 210))
+
+    # Persist output_type in project config
+    import json
+    config["output_type"] = output_type
+    cfg_path = os.path.join(config["project_dir"], "project.json")
+    with open(cfg_path, "w", encoding="utf-8") as f:
+        json.dump(config, f, ensure_ascii=False, indent=2)
+
+    tid = _new_task()
+
+    def run():
+        success, msg, result = run_analyze(
+            words_json_path=config.get("words_json", ""),
+            output_type=output_type,
+            markers_json_path=config["markers_json"],
+            glossary=glossary,
+            questions_context=questions_context,
+            target_duration_sec=target_duration_sec,
+            progress_callback=lambda m: _progress(tid, m),
+        )
+        _finish(tid, success, msg, extra=result)
+
+    threading.Thread(target=run, daemon=True).start()
+    return jsonify({"task_id": tid})
 
 
 # ─── Phase 1: Transcribe ────────────────────────────────
@@ -153,6 +214,75 @@ def transcribe():
             progress_callback=lambda m: _progress(tid, m),
         )
         _finish(tid, success, msg)
+
+    threading.Thread(target=run, daemon=True).start()
+    return jsonify({"task_id": tid})
+
+
+@app.route("/api/refresh-words", methods=["POST"])
+def refresh_words():
+    """Re-fetch word-level timestamps for an existing project (no re-transcription)."""
+    from transcribe import _call_whisper_verbose, check_whisper_health
+    from utils.ffmpeg_helper import extract_segment
+    import json as json_mod, tempfile, os
+    from pathlib import Path
+
+    data = request.json or {}
+    project_name = data.get("project_name")
+    config = _load_config(project_name)
+    if not config:
+        return jsonify({"error": "Project not found"}), 404
+
+    ok, msg = check_whisper_health()
+    if not ok:
+        return jsonify({"error": msg}), 503
+
+    tid = _new_task()
+
+    def run():
+        audio_path = config["working_audio"]
+        language = config.get("language", "vi")
+        words_json_path = config.get("words_json") or str(Path(config["raw_srt"]).parent / "words.json")
+
+        _progress(tid, "Re-fetching word-level timestamps...")
+
+        # Build speech segments from existing SRT
+        from utils.srt_parser import parse_srt_file
+        srt_path = config.get("raw_srt", "")
+        speech_segments = []
+        if os.path.exists(srt_path):
+            entries = parse_srt_file(srt_path)
+            if entries:
+                seg_start = entries[0].tc_in_sec
+                seg_end = entries[0].tc_out_sec
+                for e in entries[1:]:
+                    if e.tc_in_sec - seg_end <= 2.0:
+                        seg_end = e.tc_out_sec
+                    else:
+                        speech_segments.append((seg_start, seg_end))
+                        seg_start, seg_end = e.tc_in_sec, e.tc_out_sec
+                speech_segments.append((seg_start, seg_end))
+
+        all_words = []
+        if speech_segments:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                for i, (s, e) in enumerate(speech_segments):
+                    _progress(tid, f"Segment {i+1}/{len(speech_segments)} ({s:.0f}s–{e:.0f}s)...")
+                    seg_wav = os.path.join(tmpdir, f"seg_{i:04d}.wav")
+                    if extract_segment(audio_path, seg_wav, s, e):
+                        ok2, seg_words = _call_whisper_verbose(seg_wav, language, offset=s)
+                        if ok2:
+                            all_words.extend(seg_words)
+        else:
+            _, all_words = _call_whisper_verbose(audio_path, language, offset=0.0)
+
+        if all_words:
+            with open(words_json_path, "w", encoding="utf-8") as f:
+                json_mod.dump(all_words, f, ensure_ascii=False, indent=2)
+            _finish(tid, True, f"✓ words.json updated: {len(all_words)} words",
+                    extra={"words": len(all_words)})
+        else:
+            _finish(tid, False, "No word timestamps returned")
 
     threading.Thread(target=run, daemon=True).start()
     return jsonify({"task_id": tid})
@@ -206,13 +336,95 @@ def generate_content_route():
 
     def run():
         success, msg, result = generate_content(
-            corrected_srt_path=config["corrected_srt"],
+            corrected_srt_path=_get_fallback_srt(config),
             markers_json_path=config["markers_json"],
             output_desc_path=os.path.join(config["project_dir"], "desc.txt"),
             glossary=glossary,
             progress_callback=lambda m: _progress(tid, m),
         )
         _finish(tid, success, msg, extra=result)
+
+    threading.Thread(target=run, daemon=True).start()
+    return jsonify({"task_id": tid})
+
+
+# ─── Save desc.txt ──────────────────────────────────────
+
+@app.route("/api/save-desc/<project_name>", methods=["POST"])
+def save_desc(project_name):
+    config = _load_config(project_name)
+    if not config:
+        return jsonify({"ok": False, "error": "Project not found"}), 404
+    content = (request.json or {}).get("content", "")
+    desc_path = os.path.join(config["project_dir"], "desc.txt")
+    with open(desc_path, "w", encoding="utf-8") as f:
+        f.write(content)
+    return jsonify({"ok": True})
+
+
+# ─── Suggest questions from transcript ──────────────────
+
+@app.route("/api/suggest-questions", methods=["POST"])
+def suggest_questions():
+    data = request.json or {}
+    project_name = data.get("project_name")
+    config = _load_config(project_name)
+    if not config:
+        return jsonify({"error": "Project not found"}), 404
+
+    tid = _new_task()
+
+    def run():
+        try:
+            import re
+            from google import genai
+            from dotenv import load_dotenv
+            load_dotenv(override=True)
+            model_name = os.getenv("GEMINI_MODEL", "gemini-3-flash-preview")
+
+            srt_path = _get_fallback_srt(config)
+            if not srt_path or not os.path.exists(srt_path):
+                _finish(tid, False, "SRT not found")
+                return
+
+            lines = []
+            with open(srt_path, encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line and not line.isdigit() and "-->" not in line:
+                        lines.append(line)
+            transcript = "\n".join(lines)[:5000]
+
+            prompt = f"""Đây là transcript buổi phỏng vấn học sinh du học được nhận dạng tự động.
+Dựa trên nội dung các câu TRẢ LỜI, hãy đề xuất danh sách câu hỏi phỏng vấn phù hợp.
+
+Yêu cầu:
+- 6-10 câu hỏi ngắn gọn (không quá 15 từ mỗi câu)
+- Phản ánh đúng nội dung đã được trả lời trong transcript
+- Trả về ĐÚNG định dạng: mỗi câu hỏi 1 dòng, đánh số 1. 2. 3. ...
+
+TRANSCRIPT:
+---
+{transcript}
+---"""
+
+            client = genai.Client()
+            response = client.models.generate_content(model=model_name, contents=prompt)
+            raw = response.text.strip()
+
+            suggested = []
+            for line in raw.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                cleaned = re.sub(r"^\d+[\.\)]\s*", "", line).strip()
+                if cleaned:
+                    suggested.append(cleaned)
+
+            _progress(tid, f"✓ Đề xuất {len(suggested)} câu hỏi")
+            _finish(tid, True, f"Suggested {len(suggested)} questions", extra={"questions": suggested})
+        except Exception as e:
+            _finish(tid, False, f"Error: {e}")
 
     threading.Thread(target=run, daemon=True).start()
     return jsonify({"task_id": tid})
@@ -225,9 +437,7 @@ def get_srt(project_name):
     config = _load_config(project_name)
     if not config:
         return jsonify({"error": "Project not found"}), 404
-    path = config["corrected_srt"]
-    if not os.path.exists(path):
-        path = config.get("raw_srt", "")
+    path = _get_fallback_srt(config)
     if not path or not os.path.exists(path):
         return jsonify({"error": "SRT not found"}), 404
     with open(path, "r", encoding="utf-8") as f:
@@ -285,7 +495,7 @@ def match():
 
     def run():
         success, msg = match_qa(
-            corrected_srt_path=config["corrected_srt"],
+            corrected_srt_path=_get_fallback_srt(config),
             questions=questions,
             markers_json_path=config["markers_json"],
             filler_option=filler_option,
@@ -340,7 +550,7 @@ def export():
     def run():
         success, msg = run_export(
             markers_json_path=config["markers_json"],
-            corrected_srt_path=config["corrected_srt"],
+            corrected_srt_path=_get_fallback_srt(config),
             source_file=config["source_file"],
             project_name=project_name,
             fps=config.get("fps", 25.0),
@@ -367,6 +577,7 @@ def task_status(task_id):
         "messages": t["messages"],
         "error": t.get("error"),
         "config": t.get("config"),
+        "extra": t.get("extra"),
     })
 
 
@@ -422,6 +633,30 @@ def gemini_health():
     except Exception as e:
         err = str(e)[:120]
         return jsonify({"online": False, "message": err, "model": os.getenv("GEMINI_MODEL", "?")})
+
+
+@app.route("/api/gemini/model", methods=["POST"])
+def set_gemini_model():
+    model = request.json.get("model")
+    if not model:
+        return jsonify({"success": False}), 400
+    
+    os.environ["GEMINI_MODEL"] = model
+    env_path = os.path.join(os.path.dirname(__file__), ".env")
+    if os.path.exists(env_path):
+        import dotenv
+        dotenv.set_key(env_path, "GEMINI_MODEL", model)
+    
+    # Update loaded modules
+    import sys
+    if "analyze" in sys.modules:
+        sys.modules["analyze"].GEMINI_MODEL = model
+    if "match_qa" in sys.modules:
+        sys.modules["match_qa"].GEMINI_MODEL = model
+    if "generate_content" in sys.modules:
+        sys.modules["generate_content"].GEMINI_MODEL = model
+
+    return jsonify({"success": True, "model": model})
 
 
 # ─── Run ─────────────────────────────────────────────────

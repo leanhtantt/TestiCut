@@ -52,8 +52,9 @@ def setup_project(
     project_name: str,
     base_dir: str = "./workspace",
     fps_override: Optional[float] = None,
-    output_mode: str = "workspace",          # "beside_source" | "workspace" | "custom"
-    custom_output_dir: str = "",             # only used when output_mode = "custom"
+    output_mode: str = "workspace",
+    custom_output_dir: str = "",
+    output_type: str = "testimonial",   # testimonial | review | experience | highlight
     progress_callback=None,
 ) -> dict:
     """
@@ -138,13 +139,16 @@ def setup_project(
         "resolution": f"{info.width}x{info.height}" if is_video else "",
         "audio_sample_rate": info.audio_sample_rate,
         "output_mode": output_mode,
+        # Output type (drives Gemini analysis)
+        "output_type": output_type,
         # Phase options (defaults, user can change later)
         "language": "vi",
-        "filler_option": "mark_only",   # keep_all | mark_only | exclude_heavy
+        "filler_option": "mark_only",
         "filler_threshold": 3,
-        "iq_option": "answer_only",     # answer_only | include_question
-        # Phase outputs (filled in as project progresses)
+        "iq_option": "answer_only",
+        # Phase outputs
         "raw_srt": os.path.join(project_dir, "raw.srt"),
+        "words_json": os.path.join(project_dir, "words.json"),
         "corrected_srt": os.path.join(project_dir, "corrected.srt"),
         "summary_txt": os.path.join(project_dir, "summary.txt"),
         "markers_json": os.path.join(project_dir, "markers.json"),

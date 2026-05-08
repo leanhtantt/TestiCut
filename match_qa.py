@@ -158,7 +158,7 @@ def match_qa(
     Returns: (success, message)
     """
     if not os.path.exists(corrected_srt_path):
-        return False, f"corrected.srt not found: {corrected_srt_path}"
+        return False, f"SRT file not found: {corrected_srt_path}"
 
     if not questions:
         return False, "No questions provided"

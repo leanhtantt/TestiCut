@@ -105,7 +105,7 @@ def generate_content(
     from google import genai
 
     if not os.path.exists(corrected_srt_path):
-        return False, "corrected.srt not found", {}
+        return False, f"SRT not found: {corrected_srt_path}", {}
 
     if progress_callback:
         progress_callback("Đọc transcript và câu hỏi...")

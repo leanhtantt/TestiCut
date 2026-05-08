@@ -46,7 +46,7 @@ def check_whisper_health() -> tuple[bool, str]:
 
 def _call_whisper(audio_path: str, language: str) -> tuple[bool, str]:
     """
-    Send a single audio file to Whisper API.
+    Send a single audio file to Whisper API → SRT.
     Only sends: file + response_format=srt + language (matches working reference).
     Returns (success, srt_content_or_error).
     """
@@ -74,6 +74,60 @@ def _call_whisper(audio_path: str, language: str) -> tuple[bool, str]:
         return False, f"Whisper API error {response.status_code}: {response.text[:200]}"
 
     return True, response.text
+
+
+def _call_whisper_verbose(audio_path: str, language: str, offset: float = 0.0) -> tuple[bool, list[dict]]:
+    """
+    Send audio to Whisper API with response_format=verbose_json to get word-level timestamps.
+    Supports fedirz/faster-whisper-server (OpenAI-compatible API).
+    Returns (success, list_of_word_dicts) where each dict = {word, start, end}.
+    """
+    base_url = _get_whisper_url()
+    endpoint = f"{base_url}/v1/audio/transcriptions"
+
+    with open(audio_path, "rb") as f:
+        file_bytes = f.read()
+
+    files_payload = {"file": (Path(audio_path).name, file_bytes, "audio/wav")}
+
+    # fedirz/faster-whisper-server uses OpenAI API format:
+    # timestamp_granularities[]=word  (array form field notation)
+    data_payload = [
+        ("response_format", "verbose_json"),
+        ("timestamp_granularities[]", "word"),
+    ]
+    if language.strip():
+        data_payload.append(("language", language.strip()))
+
+    try:
+        response = requests.post(endpoint, files=files_payload, data=data_payload, timeout=1800)
+        if response.status_code != 200:
+            return False, []
+
+        data = response.json()
+        words: list[dict] = []
+
+        # Format 1: top-level words list (fedirz returns this)
+        if "words" in data:
+            for w in data["words"]:
+                words.append({
+                    "word":  w.get("word", "").strip(),
+                    "start": round(w.get("start", 0.0) + offset, 3),
+                    "end":   round(w.get("end",   0.0) + offset, 3),
+                })
+        # Format 2: segments → words (some implementations)
+        elif "segments" in data:
+            for seg in data["segments"]:
+                for w in seg.get("words", []):
+                    words.append({
+                        "word":  w.get("word", "").strip(),
+                        "start": round(w.get("start", 0.0) + offset, 3),
+                        "end":   round(w.get("end",   0.0) + offset, 3),
+                    })
+
+        return True, [w for w in words if w["word"]]
+    except Exception:
+        return False, []
 
 
 def _parse_srt_with_offset(srt_content: str, offset_seconds: float, start_index: int) -> list[str]:
@@ -241,24 +295,103 @@ def _normalize_entries(
     return normalized
 
 
+def _call_whisper_single(
+    audio_path: str,
+    language: str,
+    offset: float = 0.0,
+) -> tuple[bool, list[dict], list[str]]:
+    """
+    ONE API call → verbose_json → extract both word timestamps AND SRT entries.
+    Returns (success, words_list, srt_entries_list).
+    Falls back gracefully if verbose_json not supported.
+    """
+    base_url = _get_whisper_url()
+    endpoint = f"{base_url}/v1/audio/transcriptions"
+
+    with open(audio_path, "rb") as f:
+        file_bytes = f.read()
+
+    files_payload = {"file": (Path(audio_path).name, file_bytes, "audio/wav")}
+    data_payload = [
+        ("response_format", "verbose_json"),
+        ("timestamp_granularities[]", "word"),
+        ("timestamp_granularities[]", "segment"),
+    ]
+    if language.strip():
+        data_payload.append(("language", language.strip()))
+
+    try:
+        response = requests.post(endpoint, files=files_payload, data=data_payload, timeout=1800)
+        if response.status_code != 200:
+            return False, [], []
+
+        data = response.json()
+        words: list[dict] = []
+        srt_entries: list[str] = []
+
+        # Extract words
+        if "words" in data:
+            for w in data["words"]:
+                word = w.get("word", "").strip()
+                if word:
+                    words.append({
+                        "word":  word,
+                        "start": round(w.get("start", 0.0) + offset, 3),
+                        "end":   round(w.get("end",   0.0) + offset, 3),
+                    })
+        elif "segments" in data:
+            for seg in data["segments"]:
+                for w in seg.get("words", []):
+                    word = w.get("word", "").strip()
+                    if word:
+                        words.append({
+                            "word":  word,
+                            "start": round(w.get("start", 0.0) + offset, 3),
+                            "end":   round(w.get("end",   0.0) + offset, 3),
+                        })
+
+        # Build SRT entries from segments
+        idx = 1
+        segments = data.get("segments", [])
+        if not segments and "text" in data:
+            # Fallback: whole file as one segment
+            duration = data.get("duration", 0.0)
+            segments = [{"start": 0.0, "end": duration, "text": data["text"]}]
+
+        for seg in segments:
+            t_start = seg.get("start", 0.0) + offset
+            t_end   = seg.get("end",   0.0) + offset
+            text    = seg.get("text", "").strip()
+            if not text:
+                continue
+            srt_entries.append(
+                f"{idx}\n{seconds_to_srt_tc(t_start)} --> {seconds_to_srt_tc(t_end)}\n{text}"
+            )
+            idx += 1
+
+        return True, words, srt_entries
+
+    except Exception:
+        return False, [], []
+
+
 def transcribe_audio(
     audio_path: str,
     output_srt_path: str,
     language: str = "vi",
-    silence_threshold: str = "-15dB",   # tune this: -15dB for noisy/interview audio
+    silence_threshold: str = "-15dB",
     progress_callback=None,
     **kwargs,
 ) -> tuple[bool, str]:
     """
-    Transcribe audio using VAD-chunked approach:
-      1. Detect speech segments via ffmpeg silencedetect
-      2. Transcribe each segment separately (no hallucination on silence)
-      3. Merge with correct timestamps into final SRT
+    Transcribe audio — SINGLE verbose_json call per segment.
+    Gets both SRT and word-level timestamps in one shot → ~2x faster.
+    Falls back to SRT-only mode if verbose_json not supported.
 
     silence_threshold:
       -35dB = very sensitive (quiet room only)
       -25dB = sensitive
-      -20dB = moderate  
+      -20dB = moderate
       -15dB = recommended for interview footage with background noise
       -10dB = aggressive (use if audio has loud background noise)
     """
@@ -274,7 +407,6 @@ def transcribe_audio(
         progress_callback(f"Audio: {Path(audio_path).name} ({file_size_mb:.1f} MB)")
         progress_callback("Step 1/3: Detecting speech segments with ffmpeg...")
 
-    # --- Detect speech segments ---
     speech_segments = detect_speech_segments(
         audio_path,
         silence_threshold=silence_threshold,
@@ -284,11 +416,9 @@ def transcribe_audio(
     if not speech_segments:
         if progress_callback:
             progress_callback("No silence detected — sending full audio to Whisper...")
-        speech_segments = None  # Fall through to simple mode
 
     if speech_segments:
         total_speech = sum(e - s for s, e in speech_segments)
-        total_audio = file_size_mb / (16000 * 2 / 1024 / 1024)  # approx duration from size
         if progress_callback:
             progress_callback(
                 f"Found {len(speech_segments)} speech segment(s), "
@@ -296,57 +426,65 @@ def transcribe_audio(
                 f"(silent sections will be skipped)"
             )
 
-    # --- Transcribe ---
     os.makedirs(Path(output_srt_path).parent, exist_ok=True)
-    all_entries = []
+    all_entries: list[str] = []
+    all_words: list[dict] = []
     entry_counter = 1
+    verbose_ok = False
 
     try:
         with tempfile.TemporaryDirectory() as tmpdir:
+            segments_to_process = speech_segments if speech_segments else [(0.0, None)]
 
-            if speech_segments:
-                # Chunked mode: one API call per speech segment
-                for i, (seg_start, seg_end) in enumerate(speech_segments):
-                    seg_label = f"{seg_start:.1f}s→{seg_end:.1f}s"
+            for i, (seg_start, seg_end) in enumerate(segments_to_process):
+                seg_label = f"{seg_start:.1f}s→{seg_end:.1f}s" if seg_end else "full audio"
 
-                    if progress_callback:
-                        progress_callback(
-                            f"Step 2/3: Transcribing segment {i+1}/{len(speech_segments)} "
-                            f"[{seg_label}]..."
-                        )
+                if progress_callback:
+                    progress_callback(
+                        f"Step 2/3: Transcribing segment {i+1}/{len(segments_to_process)} "
+                        f"[{seg_label}] (SRT + words in 1 call)..."
+                    )
 
+                if seg_end is not None:
                     seg_wav = os.path.join(tmpdir, f"seg_{i:04d}.wav")
                     ok = extract_segment(audio_path, seg_wav, seg_start, seg_end)
                     if not ok:
                         if progress_callback:
                             progress_callback(f"  Skip {seg_label}: extraction failed")
                         continue
+                    target_wav = seg_wav
+                    offset = seg_start
+                else:
+                    target_wav = audio_path
+                    offset = 0.0
 
-                    ok, srt_or_err = _call_whisper(seg_wav, language)
-                    if not ok:
-                        if progress_callback:
-                            progress_callback(f"  Skip {seg_label}: {srt_or_err}")
-                        continue
+                # Single verbose_json call → SRT + words
+                ok_v, seg_words, seg_srt_entries = _call_whisper_single(target_wav, language, offset)
 
-                    entries = _parse_srt_with_offset(srt_or_err, seg_start, entry_counter)
-                    if entries:
+                if ok_v and seg_srt_entries:
+                    verbose_ok = True
+                    # Renumber entries starting from entry_counter
+                    for j, entry in enumerate(seg_srt_entries):
+                        lines = entry.strip().splitlines()
+                        if len(lines) >= 3:
+                            all_entries.append(f"{entry_counter + j}\n" + "\n".join(lines[1:]))
+                    entry_counter += len(seg_srt_entries)
+                    all_words.extend(seg_words)
+                    if progress_callback:
+                        progress_callback(
+                            f"  ✓ {len(seg_srt_entries)} subtitle(s), {len(seg_words)} words"
+                        )
+                else:
+                    # Fallback: SRT-only call
+                    if progress_callback:
+                        progress_callback(f"  verbose_json failed — fallback to SRT-only mode")
+                    ok_s, srt_content = _call_whisper(target_wav, language)
+                    if ok_s:
+                        entries = _parse_srt_with_offset(srt_content, offset, entry_counter)
                         all_entries.extend(entries)
                         entry_counter += len(entries)
                         if progress_callback:
-                            progress_callback(f"  {len(entries)} subtitle(s) found")
-                    else:
-                        if progress_callback:
-                            progress_callback(f"  No speech in segment (silence)")
-
-            else:
-                # Simple mode: send full audio
-                if progress_callback:
-                    progress_callback("Step 2/3: Sending full audio to Whisper...")
-                ok, srt_or_err = _call_whisper(audio_path, language)
-                if not ok:
-                    return False, srt_or_err
-                entries = _parse_srt_with_offset(srt_or_err, 0.0, 1)
-                all_entries.extend(entries)
+                            progress_callback(f"  {len(entries)} subtitle(s) (SRT-only fallback)")
 
     except requests.Timeout:
         return False, "Whisper request timed out"
@@ -358,15 +496,13 @@ def transcribe_audio(
     if not all_entries:
         return False, "No subtitles generated — audio may be entirely silent or inaudible"
 
-    # --- Dedup: remove hallucinated entries (identical text repeated > 2x) ---
+    # Dedup hallucinations
     from collections import Counter
     text_counts: Counter = Counter()
     for e in all_entries:
         lines = e.strip().splitlines()
         if len(lines) >= 3:
             text_counts[" ".join(lines[2:]).strip()] += 1
-
-    # Any text appearing > 2 times is likely a hallucination pattern
     hallucination_texts = {t for t, n in text_counts.items() if n > 2}
     if hallucination_texts and progress_callback:
         progress_callback(f"Removing {len(hallucination_texts)} hallucinated text pattern(s)...")
@@ -375,12 +511,12 @@ def transcribe_audio(
         if " ".join(e.strip().splitlines()[2:]).strip() not in hallucination_texts
     ]
 
-    # --- Normalize: enforce 2-line / 42-char / 7s rules ---
+    # Normalize
     if progress_callback:
         progress_callback("Normalizing subtitles (max 2 lines × 42 chars, max 7s per entry)...")
     all_entries = _normalize_entries(all_entries, max_chars=42, max_duration=7.0)
 
-    # --- Save merged SRT ---
+    # Save SRT
     final_srt = "\n\n".join(all_entries) + "\n"
     with open(output_srt_path, "w", encoding="utf-8") as f:
         f.write(final_srt)
@@ -388,4 +524,36 @@ def transcribe_audio(
     if progress_callback:
         progress_callback(f"Done: {len(all_entries)} subtitle entries → {Path(output_srt_path).name}")
 
+    # Save words.json
+    words_json_path = str(Path(output_srt_path).parent / "words.json")
+
+    if all_words and verbose_ok:
+        import json
+        with open(words_json_path, "w", encoding="utf-8") as f:
+            json.dump(all_words, f, ensure_ascii=False, indent=2)
+        if progress_callback:
+            progress_callback(f"✓ words.json saved ({len(all_words)} words — word-level precision)")
+    else:
+        # Fallback: interpolate timestamps from SRT entries
+        import json
+        from utils.srt_parser import parse_srt_file
+        srt_words = []
+        for entry in parse_srt_file(output_srt_path):
+            entry_words = entry.text.replace("\n", " ").split()
+            if not entry_words:
+                continue
+            dur = entry.tc_out_sec - entry.tc_in_sec
+            per_word = dur / len(entry_words)
+            for j, w in enumerate(entry_words):
+                srt_words.append({
+                    "word": w,
+                    "start": round(entry.tc_in_sec + j * per_word, 3),
+                    "end":   round(entry.tc_in_sec + (j + 1) * per_word, 3),
+                })
+        with open(words_json_path, "w", encoding="utf-8") as f:
+            json.dump(srt_words, f, ensure_ascii=False, indent=2)
+        if progress_callback:
+            progress_callback(f"⚠ words.json built from SRT ({len(srt_words)} words, ~SRT-entry precision)")
+
     return True, f"Saved {len(all_entries)} entries"
+
