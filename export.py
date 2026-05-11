@@ -62,272 +62,423 @@ def _build_fcp7_xml(
     fps: float,
     export_segments: list,
 ) -> str:
-    """Build complete FCP7 XML string."""
+    """Build high-quality FCP7 XML with bins and nested sequences."""
+    import re
     tb = round(fps)   # timebase (integer FPS, e.g. 30)
-    ntsc = "TRUE" if abs(fps - round(fps)) > 0.01 else "FALSE"  # 29.97, 23.976 = NTSC
+    ntsc = "TRUE" if abs(fps - round(fps)) > 0.01 else "FALSE"
     source_name = Path(source_file).name
     source_url = Path(source_file).as_uri().replace("file://", "file://localhost/")
 
-    lines = ['<?xml version="1.0" encoding="UTF-8"?>', '<!DOCTYPE xmeml>', '<xmeml version="4">', f'  <project>', f'    <name>{project_name}</name>', f'    <children>']
-
-    # ── BIN: master clip ──
-    lines += [
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<!DOCTYPE xmeml>',
+        '<xmeml version="4">',
+        '  <project>',
+        f'    <name>INEC Interview - {project_name}</name>',
+        '    <children>',
         '',
-        '      <!-- Media Bin -->',
+        '      <!-- ============================================================ -->',
+        '      <!-- BIN 1: Clip gốc                                              -->',
+        '      <!-- ============================================================ -->',
         '      <bin>',
-        '        <name>Media</name>',
+        '        <name>Clip gốc</name>',
         '        <children>',
         f'          <clip id="masterclip-1" explodedTracks="true">',
-        f'            <ismasterclip>TRUE</ismasterclip>',
+        '            <ismasterclip>TRUE</ismasterclip>',
         f'            <name>{source_name}</name>',
-        f'            <rate><timebase>{tb}</timebase><ntsc>{ntsc}</ntsc></rate>',
-        f'            <in>-1</in><out>-1</out>',
-        f'            <media>',
-        f'              <video><track>',
-        f'                <clipitem id="clipitem-master-v">',
-        f'                  <name>{source_name}</name>',
-        f'                  <rate><timebase>{tb}</timebase><ntsc>{ntsc}</ntsc></rate>',
-        f'                  <file id="file-1">',
+        '            <rate>',
+        f'              <timebase>{tb}</timebase>',
+        f'              <ntsc>{ntsc}</ntsc>',
+        '            </rate>',
+        '            <in>-1</in>',
+        '            <out>-1</out>',
+        '            <media>',
+        '              <video>',
+        '                <track>',
+        '                  <clipitem id="clipitem-master-v">',
         f'                    <name>{source_name}</name>',
-        f'                    <pathurl>{source_url}</pathurl>',
-        f'                    <rate><timebase>{tb}</timebase><ntsc>{ntsc}</ntsc></rate>',
-        f'                    <media>',
-        f'                      <video><samplecharacteristics>',
-        f'                        <rate><timebase>{tb}</timebase><ntsc>{ntsc}</ntsc></rate>',
-        f'                        <width>1920</width><height>1080</height>',
-        f'                        <pixelaspectratio>square</pixelaspectratio>',
-        f'                      </samplecharacteristics></video>',
-        f'                      <audio><samplecharacteristics>',
-        f'                        <depth>16</depth><samplerate>44100</samplerate>',
-        f'                      </samplecharacteristics><channelcount>2</channelcount></audio>',
-        f'                    </media>',
-        f'                  </file>',
-        f'                </clipitem>',
-        f'              </track></video>',
-        f'              <audio>',
-        f'                <track>',
+        '                    <rate>',
+        f'                      <timebase>{tb}</timebase>',
+        f'                      <ntsc>{ntsc}</ntsc>',
+        '                    </rate>',
+        '                    <file id="file-1">',
+        f'                      <name>{source_name}</name>',
+        f'                      <pathurl>{source_url}</pathurl>',
+        '                      <rate>',
+        f'                        <timebase>{tb}</timebase>',
+        f'                        <ntsc>{ntsc}</ntsc>',
+        '                      </rate>',
+        '                      <media>',
+        '                        <video>',
+        '                          <samplecharacteristics>',
+        '                            <rate>',
+        f'                              <timebase>{tb}</timebase>',
+        f'                              <ntsc>{ntsc}</ntsc>',
+        '                            </rate>',
+        '                            <width>1920</width>',
+        '                            <height>1080</height>',
+        '                            <pixelaspectratio>square</pixelaspectratio>',
+        '                          </samplecharacteristics>',
+        '                        </video>',
+        '                        <audio>',
+        '                          <samplecharacteristics>',
+        '                            <depth>16</depth>',
+        '                            <samplerate>44100</samplerate>',
+        '                          </samplecharacteristics>',
+        '                          <channelcount>2</channelcount>',
+        '                        </audio>',
+        '                      </media>',
+        '                    </file>',
+        '                  </clipitem>',
+        '                </track>',
+        '              </video>',
+        '              <audio>',
+        '                <track>',
         f'                  <clipitem id="clipitem-master-a1">',
         f'                    <name>{source_name}</name>',
-        f'                    <rate><timebase>{tb}</timebase><ntsc>{ntsc}</ntsc></rate>',
-        f'                    <file id="file-1"/>',
-        f'                    <sourcetrack><mediatype>audio</mediatype><trackindex>1</trackindex></sourcetrack>',
-        f'                  </clipitem>',
-        f'                </track>',
-        f'                <track>',
+        '                    <rate>',
+        f'                      <timebase>{tb}</timebase>',
+        f'                      <ntsc>{ntsc}</ntsc>',
+        '                    </rate>',
+        '                    <file id="file-1" />',
+        '                    <sourcetrack>',
+        '                      <mediatype>audio</mediatype>',
+        '                      <trackindex>1</trackindex>',
+        '                    </sourcetrack>',
+        '                  </clipitem>',
+        '                </track>',
+        '                <track>',
         f'                  <clipitem id="clipitem-master-a2">',
         f'                    <name>{source_name}</name>',
-        f'                    <rate><timebase>{tb}</timebase><ntsc>{ntsc}</ntsc></rate>',
-        f'                    <file id="file-1"/>',
-        f'                    <sourcetrack><mediatype>audio</mediatype><trackindex>2</trackindex></sourcetrack>',
-        f'                  </clipitem>',
-        f'                </track>',
-        f'              </audio>',
-        f'            </media>',
-        f'          </clip>',
-        f'        </children>',
-        f'      </bin>',
+        '                    <rate>',
+        f'                      <timebase>{tb}</timebase>',
+        f'                      <ntsc>{ntsc}</ntsc>',
+        '                    </rate>',
+        '                    <file id="file-1" />',
+        '                    <sourcetrack>',
+        '                      <mediatype>audio</mediatype>',
+        '                      <trackindex>2</trackindex>',
+        '                    </sourcetrack>',
+        '                  </clipitem>',
+        '                </track>',
+        '              </audio>',
+        '            </media>',
+        '          </clip>',
+        '        </children>',
+        '      </bin>',
+        '',
+        '      <!-- ============================================================ -->',
+        '      <!-- BIN 2: Nested sequences (A sq)                               -->',
+        '      <!-- Mỗi A sq = 1 câu hỏi, chứa các đoạn A được cắt từ clip gốc  -->',
+        '      <!-- Tên sq = đoạn đầu ngắn gọn của câu hỏi Q                     -->',
+        '      <!-- ============================================================ -->',
+        '      <bin>',
+        '        <name>Sequences</name>',
+        '        <children>'
     ]
 
-    # ── Per-question sequences ──
+    q_sequences_data = [] # List of (qid, qtext, total_frames, id_safe, qid_formatted)
+    
+    valid_q_idx = 1
     for q in markers.get("questions", []):
-        qid = q.get("id", "Q?")
+        qid_raw = q.get("id", f"Q{valid_q_idx:02d}")
+        # Skip MASTER from auto-analysis, but keep others
+        if qid_raw == "MASTER" and len(markers.get("questions", [])) > 1:
+            continue
+            
         qtext = q.get("question", "")
         qsegs = [s for s in q.get("segments", []) if s.get("include_in_export")]
         if not qsegs:
             continue
 
-        # Pre-compute frame values and FILTER OUT zero-length segments
-        qsegs_frames = []
+        # Format QID to Q01, Q02, etc.
+        match = re.search(r'\d+', qid_raw)
+        if match:
+            num = int(match.group())
+            qid_formatted = f"Q{num:02d}"
+        else:
+            qid_formatted = f"Q{valid_q_idx:02d}"
+            
+        # Pre-compute frames
+        q_frames_list = []
         for seg in qsegs:
-            seg_in_f  = seconds_to_frames(seg.get("in_seconds",  0), fps)
-            seg_out_f = seconds_to_frames(seg.get("out_seconds", 0), fps)
-            dur_f = seg_out_f - seg_in_f
-            if dur_f > 0:   # skip zero-length clips — Premiere rejects them
-                qsegs_frames.append((seg, seg_in_f, seg_out_f, dur_f))
-
-        if not qsegs_frames:
-            continue   # entire Q has no usable frames — skip the sequence
-
-        # Duration = sum of frame-quantized durations (avoids rounding drift)
-        total_frames = sum(d for _, _, _, d in qsegs_frames)
-        seq_id = qid.lower().replace(" ", "_")
-
-        lines += [
-            '',
-            f'      <!-- {qid}: {qtext[:60]} -->',
-            f'      <sequence id="seq-{seq_id}">',
-            f'        <name>{qid} — {qtext[:80]}</name>',
-            f'        <duration>{total_frames}</duration>',
-            f'        <rate><timebase>{tb}</timebase><ntsc>{ntsc}</ntsc></rate>',
-            f'        <timecode><rate><timebase>{tb}</timebase><ntsc>{ntsc}</ntsc></rate>',
-            f'          <string>00:00:00:00</string><frame>0</frame><displayformat>NDF</displayformat>',
-            f'        </timecode>',
-            f'        <media>',
-            f'          <video>',
-            f'            <format><samplecharacteristics>',
-            f'              <rate><timebase>{tb}</timebase><ntsc>{ntsc}</ntsc></rate>',
-            f'              <width>1920</width><height>1080</height>',
-            f'              <pixelaspectratio>square</pixelaspectratio>',
-            f'            </samplecharacteristics></format>',
-            f'            <track>',
-        ]
-
-        tl_cursor = 0
-        for si, (seg, seg_in_f, seg_out_f, dur_f) in enumerate(qsegs_frames, start=1):
-            label = seg.get("label", f"A{si:02d}")
-            clip_id = f"{seq_id}-v-{si}"
-
-            lines += [
-                f'              <clipitem id="{clip_id}">',
-                f'                <name>{label} | {qid} — {qtext[:40]}</name>',
-                f'                <duration>{dur_f}</duration>',
-                f'                <rate><timebase>{tb}</timebase><ntsc>{ntsc}</ntsc></rate>',
-                f'                <start>{tl_cursor}</start>',
-                f'                <end>{tl_cursor + dur_f}</end>',
-                f'                <in>{seg_in_f}</in>',
-                f'                <out>{seg_out_f}</out>',
-                f'                <masterclipid>masterclip-1</masterclipid>',
-                f'                <file id="file-1"/>',
-                f'              </clipitem>',
-            ]
-            tl_cursor += dur_f
-
-        lines += [
-            f'            </track>',
-            f'          </video>',
-            f'          <audio>',
-            f'            <track>',
-        ]
-
-        tl_cursor = 0
-        for si, (seg, seg_in_f, seg_out_f, dur_f) in enumerate(qsegs_frames, start=1):
-            label = seg.get("label", f"A{si:02d}")
-            clip_id = f"{seq_id}-a1-{si}"
-
-            lines += [
-                f'              <clipitem id="{clip_id}">',
-                f'                <name>{label} | {qid}</name>',
-                f'                <duration>{dur_f}</duration>',
-                f'                <rate><timebase>{tb}</timebase><ntsc>{ntsc}</ntsc></rate>',
-                f'                <start>{tl_cursor}</start>',
-                f'                <end>{tl_cursor + dur_f}</end>',
-                f'                <in>{seg_in_f}</in>',
-                f'                <out>{seg_out_f}</out>',
-                f'                <masterclipid>masterclip-1</masterclipid>',
-                f'                <file id="file-1"/>',
-                f'                <sourcetrack><mediatype>audio</mediatype><trackindex>1</trackindex></sourcetrack>',
-                f'              </clipitem>',
-            ]
-            tl_cursor += dur_f
-
-        lines += [
-            f'            </track>',
-            f'          </audio>',
-            f'        </media>',
-            f'      </sequence>',
-        ]
-
-    # ── MASTER sequence (all export segments + markers) ──
-    if export_segments:
-        # Pre-compute frame values for master, filtering zero-length
-        master_frames = []
-        for seg in export_segments:
-            seg_in_f  = seconds_to_frames(seg.get("in_seconds",  0), fps)
+            seg_in_f  = seconds_to_frames(seg.get("in_seconds", 0), fps)
             seg_out_f = seconds_to_frames(seg.get("out_seconds", 0), fps)
             dur_f = seg_out_f - seg_in_f
             if dur_f > 0:
-                master_frames.append((seg, seg_in_f, seg_out_f, dur_f))
+                q_frames_list.append((seg, seg_in_f, seg_out_f, dur_f))
+        
+        if not q_frames_list:
+            continue
 
-        if not master_frames:
-            lines += ['', '    </children>', '  </project>', '</xmeml>', '']
-            return "\n".join(lines)
+        q_total_frames = sum(d for _, _, _, d in q_frames_list)
+        qid_safe = qid_formatted.replace(" ", "_").lower()
+        q_name_xml = f"{qid_formatted} | {qtext[:60]}"
+        
+        q_sequences_data.append((qid_raw, qtext, q_total_frames, qid_safe, qid_formatted))
 
-        # Duration = sum of frame-quantized durations (avoids rounding drift)
-        total_master_frames = sum(d for _, _, _, d in master_frames)
-
+        # Build cool comments
+        frame_ranges = ", ".join([f"frame {in_f}-{out_f}" for _, in_f, out_f, _ in q_frames_list])
+        if len(q_frames_list) > 1:
+            dur_calc_parts = " + ".join([f"({out_f}-{in_f})" for _, in_f, out_f, _ in q_frames_list])
+            dur_calc_vals = " + ".join([f"{d}" for _, _, _, d in q_frames_list])
+            dur_comment = f"<!-- duration = tổng các đoạn A: {dur_calc_parts} = {dur_calc_vals} = {q_total_frames} -->"
+        else:
+            in_f, out_f, d = q_frames_list[0][1], q_frames_list[0][2], q_frames_list[0][3]
+            dur_comment = f"<!-- duration = ({out_f}-{in_f}) = {d} -->"
+        
         lines += [
             '',
-            '      <!-- MASTER sequence: all Q&A in order -->',
-            f'      <sequence id="seq-master">',
-            f'        <name>MASTER — {project_name} (All Q&amp;A)</name>',
-            f'        <duration>{total_master_frames}</duration>',
-            f'        <rate><timebase>{tb}</timebase><ntsc>{ntsc}</ntsc></rate>',
-            f'        <timecode><rate><timebase>{tb}</timebase><ntsc>{ntsc}</ntsc></rate>',
-            f'          <string>00:00:00:00</string><frame>0</frame><displayformat>NDF</displayformat>',
-            f'        </timecode>',
-            f'        <media>',
-            f'          <video>',
-            f'            <format><samplecharacteristics>',
-            f'              <rate><timebase>{tb}</timebase><ntsc>{ntsc}</ntsc></rate>',
-            f'              <width>1920</width><height>1080</height>',
-            f'              <pixelaspectratio>square</pixelaspectratio>',
-            f'            </samplecharacteristics></format>',
-            f'            <track>',
+            '          <!-- ─────────────────────────────────────────────────────── -->',
+            f'          <!-- A sq {valid_q_idx}: {qid_formatted} = "{qtext[:50]}{"..." if len(qtext)>50 else ""}" -->',
+            f'          <!-- {len(q_frames_list)} đoạn A: {frame_ranges} -->',
+            '          <!-- ─────────────────────────────────────────────────────── -->',
+            f'          <sequence id="seq-{qid_safe}">',
+            f'            <name>{q_name_xml}</name>',
+            f'            <duration>{q_total_frames}</duration>',
+            f'            {dur_comment}',
+            '            <rate>',
+            f'              <timebase>{tb}</timebase>',
+            f'              <ntsc>{ntsc}</ntsc>',
+            '            </rate>',
+            '            <timecode>',
+            '              <rate>',
+            f'                <timebase>{tb}</timebase>',
+            f'                <ntsc>{ntsc}</ntsc>',
+            '              </rate>',
+            '              <string>00:00:00:00</string>',
+            '              <frame>0</frame>',
+            '              <displayformat>NDF</displayformat>',
+            '            </timecode>',
+            '            <media>',
+            '              <video>',
+            '                <format>',
+            '                  <samplecharacteristics>',
+            '                    <rate>',
+            f'                      <timebase>{tb}</timebase>',
+            f'                      <ntsc>{ntsc}</ntsc>',
+            '                    </rate>',
+            '                    <width>1920</width>',
+            '                    <height>1080</height>',
+            '                    <pixelaspectratio>square</pixelaspectratio>',
+            '                  </samplecharacteristics>',
+            '                </format>',
+            '                <track>'
         ]
 
         tl_cursor = 0
-        for mi, (seg, seg_in_f, seg_out_f, dur_f) in enumerate(master_frames, start=1):
-            label = seg.get("label", f"A{mi:02d}")
-            qid = seg["question_id"]
-
+        for si, (seg, seg_in_f, seg_out_f, dur_f) in enumerate(q_frames_list, 1):
+            comment_start = f"<!-- vị trí trên timeline của sq này: bắt đầu từ {tl_cursor} -->" if si == 1 else f"<!-- nối tiếp đoạn {si-1}: {tl_cursor} -->"
+            comment_end = f"<!-- {tl_cursor} + duration = {tl_cursor + dur_f} -->"
             lines += [
-                f'              <clipitem id="master-v-{mi}">',
-                f'                <name>{qid} | {label} — {seg["question_text"][:40]}</name>',
-                f'                <duration>{dur_f}</duration>',
-                f'                <rate><timebase>{tb}</timebase><ntsc>{ntsc}</ntsc></rate>',
-                f'                <start>{tl_cursor}</start>',
-                f'                <end>{tl_cursor + dur_f}</end>',
-                f'                <in>{seg_in_f}</in>',
-                f'                <out>{seg_out_f}</out>',
-                f'                <masterclipid>masterclip-1</masterclipid>',
-                f'                <file id="file-1"/>',
-                f'              </clipitem>',
+                f'                  <!-- Đoạn A thứ {si} của {qid_formatted} -->',
+                f'                  <clipitem id="{qid_safe}-clip{si}-v">',
+                f'                    <name>{q_name_xml}</name>',
+                f'                    <duration>{dur_f}</duration>',
+                '                    <rate>',
+                f'                      <timebase>{tb}</timebase>',
+                f'                      <ntsc>{ntsc}</ntsc>',
+                '                    </rate>',
+                f'                    <start>{tl_cursor}</start>       {comment_start}',
+                f'                    <end>{tl_cursor + dur_f}</end>         {comment_end}',
+                f'                    <in>{seg_in_f}</in>           <!-- timecode IN trên clip gốc -->',
+                f'                    <out>{seg_out_f}</out>        <!-- timecode OUT trên clip gốc -->',
+                '                    <masterclipid>masterclip-1</masterclipid>',
+                '                    <file id="file-1" />',
+                '                  </clipitem>'
             ]
             tl_cursor += dur_f
 
-        lines += ['            </track>', '          </video>', '          <audio>', '            <track>']
+        lines += [
+            '                </track>',
+            '              </video>',
+            '              <audio>'
+        ]
 
+        # Audio Track 1
+        lines.append('                <track>')
         tl_cursor = 0
-        for mi, (seg, seg_in_f, seg_out_f, dur_f) in enumerate(master_frames, start=1):
-            label = seg.get("label", f"A{mi:02d}")
-            qid = seg["question_id"]
-
+        for si, (seg, seg_in_f, seg_out_f, dur_f) in enumerate(q_frames_list, 1):
             lines += [
-                f'              <clipitem id="master-a1-{mi}">',
-                f'                <name>{qid} | {label}</name>',
-                f'                <duration>{dur_f}</duration>',
-                f'                <rate><timebase>{tb}</timebase><ntsc>{ntsc}</ntsc></rate>',
-                f'                <start>{tl_cursor}</start><end>{tl_cursor + dur_f}</end>',
-                f'                <in>{seg_in_f}</in><out>{seg_out_f}</out>',
-                f'                <masterclipid>masterclip-1</masterclipid>',
-                f'                <file id="file-1"/>',
-                f'                <sourcetrack><mediatype>audio</mediatype><trackindex>1</trackindex></sourcetrack>',
-                f'              </clipitem>',
+                f'                  <clipitem id="{qid_safe}-clip{si}-a1">',
+                f'                    <name>{q_name_xml}</name>',
+                f'                    <duration>{dur_f}</duration>',
+                f'                    <rate><timebase>{tb}</timebase><ntsc>{ntsc}</ntsc></rate>',
+                f'                    <start>{tl_cursor}</start>',
+                f'                    <end>{tl_cursor + dur_f}</end>',
+                f'                    <in>{seg_in_f}</in>',
+                f'                    <out>{seg_out_f}</out>',
+                '                    <masterclipid>masterclip-1</masterclipid>',
+                '                    <file id="file-1" />',
+                '                    <sourcetrack>',
+                '                      <mediatype>audio</mediatype>',
+                '                      <trackindex>1</trackindex>',
+                '                    </sourcetrack>',
+                '                  </clipitem>'
             ]
             tl_cursor += dur_f
+        lines.append('                </track>')
 
-        lines += ['            </track>', '          </audio>']
-
-        # Sequence markers — use accumulated frame positions (consistent with clip start values)
-        lines.append('          <!-- Markers at each question boundary -->')
-        seen_q = set()
+        # Audio Track 2
+        lines.append('                <track>')
         tl_cursor = 0
-        for seg, seg_in_f, seg_out_f, dur_f in master_frames:
-            qid = seg["question_id"]
-            if qid not in seen_q:
-                seen_q.add(qid)
-                qtext_short = seg["question_text"][:60]
-                lines += [
-                    f'          <marker>',
-                    f'            <name>{qid} — {qtext_short}</name>',
-                    f'            <in>{tl_cursor}</in>',
-                    f'          </marker>',
-                ]
+        for si, (seg, seg_in_f, seg_out_f, dur_f) in enumerate(q_frames_list, 1):
+            lines += [
+                f'                  <clipitem id="{qid_safe}-clip{si}-a2">',
+                f'                    <name>{q_name_xml}</name>',
+                f'                    <duration>{dur_f}</duration>',
+                f'                    <rate><timebase>{tb}</timebase><ntsc>{ntsc}</ntsc></rate>',
+                f'                    <start>{tl_cursor}</start>',
+                f'                    <end>{tl_cursor + dur_f}</end>',
+                f'                    <in>{seg_in_f}</in>',
+                f'                    <out>{seg_out_f}</out>',
+                '                    <masterclipid>masterclip-1</masterclipid>',
+                '                    <file id="file-1" />',
+                '                    <sourcetrack>',
+                '                      <mediatype>audio</mediatype>',
+                '                      <trackindex>2</trackindex>',
+                '                    </sourcetrack>',
+                '                  </clipitem>'
+            ]
             tl_cursor += dur_f
+        lines.append('                </track>')
 
-        lines += ['        </media>', '      </sequence>']
+        lines += [
+            '              </audio>',
+            '            </media>',
+            '          </sequence>'
+        ]
+        
+        valid_q_idx += 1
 
-    lines += ['', '    </children>', '  </project>', '</xmeml>', '']
+    lines += [
+        '        </children>',
+        '      </bin>',
+        ''
+    ]
+
+    # MASTER Sequence
+    total_master_frames = sum(d for _, _, d, _, _ in q_sequences_data)
+    if len(q_sequences_data) > 1:
+        dur_calc_vals = " + ".join([f"{d}" for _, _, d, _, _ in q_sequences_data])
+        master_dur_comment = f"<!-- duration = tổng duration của tất cả A sq: {dur_calc_vals} = {total_master_frames} -->"
+    else:
+        master_dur_comment = f"<!-- duration = {total_master_frames} -->"
+        
+    lines += [
+        '      <!-- ============================================================ -->',
+        '      <!-- MASTER SEQUENCE                                              -->',
+        '      <!-- Chứa tất cả A sq nested theo thứ tự Q1 → Q2 → ... → Qn     -->',
+        '      <!-- Mỗi clipitem ở đây KHÔNG reference file-1 mà reference seq-qX-->',
+        '      <!-- ============================================================ -->',
+        '      <sequence id="seq-master">',
+        f'        <name>MASTER - {project_name}</name>',
+        f'        <duration>{total_master_frames}</duration>',
+        f'        {master_dur_comment}',
+        '        <rate>',
+        f'          <timebase>{tb}</timebase>',
+        f'          <ntsc>{ntsc}</ntsc>',
+        '        </rate>',
+        '        <timecode>',
+        '          <rate>',
+        f'            <timebase>{tb}</timebase>',
+        f'            <ntsc>{ntsc}</ntsc>',
+        '          </rate>',
+        '          <string>00:00:00:00</string>',
+        '          <frame>0</frame>',
+        '          <displayformat>NDF</displayformat>',
+        '        </timecode>',
+        '        <media>',
+        '          <video>',
+        '            <format>',
+        '              <samplecharacteristics>',
+        '                <rate>',
+        f'                  <timebase>{tb}</timebase>',
+        f'                  <ntsc>{ntsc}</ntsc>',
+        '                </rate>',
+        '                <width>1920</width>',
+        '                <height>1080</height>',
+        '                <pixelaspectratio>square</pixelaspectratio>',
+        '              </samplecharacteristics>',
+        '            </format>',
+        '            <track>'
+    ]
+
+    tl_cursor = 0
+    for qi, (qid, qtext, q_dur, qid_safe, qid_formatted) in enumerate(q_sequences_data, 1):
+        comment_start = f"<!-- bắt đầu ngay sau Q{qi-1} -->" if qi > 1 else ""
+        comment_end = f"<!-- {tl_cursor} + {q_dur} -->" if qi > 1 else ""
+        lines += [
+            f'              <!-- Nested sq {qid_formatted} đặt vào Master{", nối tiếp Q" + str(qi-1) if qi > 1 else ""} -->',
+            f'              <clipitem id="master-q{qi}-v">',
+            f'                <name>A{qi:02d}</name>',
+            f'                <duration>{q_dur}</duration>',
+            '                <rate>',
+            f'                  <timebase>{tb}</timebase>',
+            f'                  <ntsc>{ntsc}</ntsc>',
+            '                </rate>',
+            f'                <start>{tl_cursor}</start>          {comment_start}'.rstrip(),
+            f'                <end>{tl_cursor + q_dur}</end>             {comment_end}'.rstrip(),
+            '                <in>0</in>',
+            f'                <out>{q_dur}</out>',
+            f'                <sequence id="seq-{qid_safe}" />   <!-- KEY: reference tới A sq, không phải file -->' if qi == 1 else f'                <sequence id="seq-{qid_safe}" />   <!-- KEY: reference tới A sq -->',
+            '              </clipitem>'
+        ]
+        tl_cursor += q_dur
+
+    lines += [
+        '            </track>',
+        '          </video>',
+        '          <audio>'
+    ]
+
+    # Master Audio Track 1
+    lines.append('            <track>')
+    tl_cursor = 0
+    for qi, (qid, qtext, q_dur, qid_safe, qid_formatted) in enumerate(q_sequences_data, 1):
+        lines += [
+            f'              <clipitem id="master-q{qi}-a1">',
+            f'                <name>A{qi:02d}</name>',
+            f'                <duration>{q_dur}</duration>',
+            f'                <rate><timebase>{tb}</timebase><ntsc>{ntsc}</ntsc></rate>',
+            f'                <start>{tl_cursor}</start><end>{tl_cursor + q_dur}</end>',
+            f'                <in>0</in><out>{q_dur}</out>',
+            f'                <sequence id="seq-{qid_safe}" />',
+            '                <sourcetrack><mediatype>audio</mediatype><trackindex>1</trackindex></sourcetrack>',
+            '              </clipitem>'
+        ]
+        tl_cursor += q_dur
+    lines.append('            </track>')
+
+    # Master Audio Track 2
+    lines.append('            <track>')
+    tl_cursor = 0
+    for qi, (qid, qtext, q_dur, qid_safe, qid_formatted) in enumerate(q_sequences_data, 1):
+        lines += [
+            f'              <clipitem id="master-q{qi}-a2">',
+            f'                <name>A{qi:02d}</name>',
+            f'                <duration>{q_dur}</duration>',
+            f'                <rate><timebase>{tb}</timebase><ntsc>{ntsc}</ntsc></rate>',
+            f'                <start>{tl_cursor}</start><end>{tl_cursor + q_dur}</end>',
+            f'                <in>0</in><out>{q_dur}</out>',
+            f'                <sequence id="seq-{qid_safe}" />',
+            '                <sourcetrack><mediatype>audio</mediatype><trackindex>2</trackindex></sourcetrack>',
+            '              </clipitem>'
+        ]
+        tl_cursor += q_dur
+    lines.append('            </track>')
+
+    lines += [
+        '          </audio>',
+        '        </media>',
+        '      </sequence>',
+        '',
+        '    </children>',
+        '  </project>',
+        '</xmeml>',
+        ''
+    ]
+
     return "\n".join(lines)
 
 

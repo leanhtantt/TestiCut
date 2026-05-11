@@ -10,21 +10,23 @@ Features:
 import os
 import json
 import re
-import google.generativeai as genai
 from pathlib import Path
 from dotenv import load_dotenv
 from typing import List, Optional
+from google import genai
 
 from utils.srt_parser import parse_srt_file, entries_to_srt, count_fillers
 
-load_dotenv()
+load_dotenv(override=True)
 
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
 FILLER_WORDS_STR = os.getenv("FILLER_WORDS", "ừm,ờ,à,ừ,thì là,cái là,kiểu như")
 FILLER_WORDS = [w.strip() for w in FILLER_WORDS_STR.split(",")]
 
-genai.configure(api_key=GEMINI_API_KEY)
+
+def _get_model() -> str:
+    """Always read current model from env (supports hot-swap)."""
+    load_dotenv(override=True)
+    return os.getenv("GEMINI_MODEL", "gemini-3-flash-preview")
 
 
 def _build_matching_prompt(srt_text: str, questions: List[dict], filler_option: str, iq_option: str) -> str:
@@ -175,16 +177,20 @@ def match_qa(
         for e in entries
     ]
 
-    model = genai.GenerativeModel(GEMINI_MODEL)
+    model_name = _get_model()
+    client = genai.Client()
     prompt = _build_matching_prompt(srt_text, questions, filler_option, iq_option)
+
+    if progress_callback:
+        progress_callback(f"Using model: {model_name}")
 
     # Retry up to 3 times
     result = None
     for attempt in range(3):
         try:
-            response = model.generate_content(
-                prompt,
-                generation_config={"temperature": 0.1}
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
             )
             result = _extract_json_from_response(response.text)
             if result and "questions" in result:

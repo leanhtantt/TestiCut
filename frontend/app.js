@@ -37,8 +37,9 @@ function goStep(n) {
     else if (i < n) s.classList.add("done");
   });
   // Load data when switching to certain panels
-  if (n === 2) { loadSRT(); loadSummary(); }
-  if (n === 3) loadMarkers();
+  if (n === 2) { loadSRT(); loadProposedScript(); }
+  if (n === 3) { loadSRT(); }
+  if (n === 4) { loadMarkers(); loadSummary(); }
 }
 
 function nextStep() { goStep(currentStep + 1); }
@@ -115,12 +116,21 @@ async function loadProjectList() {
   `;
   d.projects.forEach(p => {
     const opt = document.createElement("option");
+    const id = p.id || (typeof p === "string" ? p : p.name);
     const name = typeof p === "string" ? p : p.name;
-    const mode = typeof p === "object" ? p.output_mode : "workspace";
-    const modeLabel = mode === "beside_source" ? " [cạnh clip]" : mode === "custom" ? " [tùy chọn]" : "";
-    opt.value = name;
-    opt.textContent = name + modeLabel;
-    if (name === currentProject) opt.selected = true;
+    
+    // Add folder path hint to disambiguate
+    let pathHint = "";
+    if (typeof p === "object" && p.project_dir) {
+      const parts = p.project_dir.split(/[\\\\/]/);
+      if (parts.length >= 2) {
+        pathHint = ` (${parts[parts.length - 2]}/${parts[parts.length - 1]})`;
+      }
+    }
+    
+    opt.value = id;
+    opt.textContent = name + pathHint;
+    if (id === currentProject) opt.selected = true;
     sel.appendChild(opt);
   });
 }
@@ -182,16 +192,6 @@ async function loadProject(name) {
     
     showMetaCard(c);
     
-    // Output mode
-    if (c.output_mode) {
-      const modeRadio = document.querySelector(`input[name='output-mode'][value='${c.output_mode}']`);
-      if (modeRadio) modeRadio.checked = true;
-      if (c.output_mode === "custom" && c.project_dir) {
-        document.getElementById("custom-output-dir").value = c.project_dir;
-      }
-      onOutputModeChange();
-    }
-    
     // Output type
     if (c.output_type) {
       const typeRadio = document.querySelector(`input[name='output-type'][value='${c.output_type}']`);
@@ -201,10 +201,70 @@ async function loadProject(name) {
       updateOutputTypeBadge();
     }
     
-    // Restore data if available
-    loadSRT();
+    // Restore data if available and auto-advance steps
+    let targetStep = 1;
+    const encName = encodeURIComponent(name);
+    
+    // Restore glossary
+    if (c.glossary) {
+      document.getElementById("s2-glossary").value = c.glossary;
+    }
+
+    if (c.filler_option) {
+      const fillerEl = document.getElementById("filler-option");
+      if (fillerEl) fillerEl.value = c.filler_option;
+    }
+    
+    if (c.iq_option) {
+      const iqEl = document.getElementById("iq-option");
+      if (iqEl) iqEl.value = c.iq_option;
+    }
+
+    const rSRT = await fetch(`/api/srt/${encName}`);
+    if (rSRT.ok) {
+      const dSRT = await rSRT.json();
+      if (dSRT.srt) {
+        document.getElementById("srt-editor").value = dSRT.srt;
+        const count = (dSRT.srt.match(/\n\n/g) || []).length + 1;
+        document.getElementById("srt-count").textContent = `${count} entries`;
+        targetStep = 2; // Has transcript -> go to Script Proposal
+      }
+    }
+    
+    const rScript = await fetch(`/api/script-proposal/${encName}`);
+    if (rScript.ok) {
+      const dScript = await rScript.json();
+      if (dScript.ok && dScript.script) {
+        document.getElementById("script-proposal-editor").value = dScript.script;
+        targetStep = 3; // Has script -> go to Precise Cut
+      }
+    }
+    
+    const rMarkers = await fetch(`/api/markers/${encName}`);
+    if (rMarkers.ok) {
+      const dMarkers = await rMarkers.json();
+      if (dMarkers && dMarkers.questions && dMarkers.questions.length > 0) {
+        markers = dMarkers;
+        renderMarkers();
+        targetStep = 4; // Has markers -> go to Review & Edit
+        
+        // Restore questions into Step 2 textarea
+        const qTexts = dMarkers.questions.map(q => q.text).join("\\n");
+        document.getElementById("s2-questions").value = qTexts;
+      }
+    }
+
+    const rDesc = await fetch(`/api/desc/${encName}`);
+    if (rDesc.ok) {
+      const dDesc = await rDesc.json();
+      if (dDesc.ok && dDesc.content) {
+        document.getElementById("content-output").value = dDesc.content;
+        document.getElementById("content-result").classList.remove("hidden");
+      }
+    }
+    
     loadSummary();
-    loadMarkers();
+    goStep(targetStep);
     
     log(`Loaded project: ${name}`, "ok");
   } catch (err) {
@@ -212,11 +272,45 @@ async function loadProject(name) {
   }
 }
 
-// ─── Output Mode ────────────────────────────────────────────────
-function onOutputModeChange() {
-  const mode = document.querySelector("input[name='output-mode']:checked")?.value;
-  const wrapper = document.getElementById("custom-output-wrapper");
-  wrapper.classList.toggle("hidden", mode !== "custom");
+async function importProjectFolder() {
+  const path = prompt("Nhập đường dẫn tuyệt đối đến folder project (ví dụ: F:/footage/TestiCut_my_project):");
+  if (!path) return;
+  
+  try {
+    const r = await fetch("/api/projects/import", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ project_dir: path })
+    });
+    const d = await r.json();
+    if (d.success) {
+      log(`Đã import project: ${d.project_name}`, "ok");
+      await loadProjectList();
+      loadProject(d.project_name);
+    } else {
+      alert("Lỗi import: " + d.error);
+    }
+  } catch (err) {
+    alert("Lỗi: " + err);
+  }
+}
+
+async function clearProjects() {
+  if (!confirm("Bạn có chắc chắn muốn xóa danh sách project? (File của bạn vẫn còn trên ổ cứng)")) return;
+  
+  try {
+    const r = await fetch("/api/projects/clear", { method: "POST" });
+    const d = await r.json();
+    if (d.success) {
+      currentProject = "";
+      document.getElementById("project-select").value = "";
+      await loadProjectList();
+      createNewProject();
+      log("Đã xóa danh sách project", "ok");
+    }
+  } catch (err) {
+    alert("Lỗi: " + err);
+  }
 }
 
 // ─── Dropzone ─────────────────────────────────────────────
@@ -245,8 +339,15 @@ function handleFileSelect(file) {
   if (!document.getElementById("project-name").value) {
     document.getElementById("project-name").value = file.name.replace(/\.[^.]+$/, "");
   }
-  // Store file reference for upload
-  window._selectedFile = file;
+
+  // If browser exposes absolute local path (e.g. Chromium local drag&drop), use it directly
+  if (file.path) {
+    document.getElementById("source-path").value = file.path;
+    window._selectedFile = null; // No need to upload
+  } else {
+    // Store file reference for upload
+    window._selectedFile = file;
+  }
 }
 
 // ─── Button Loading Helper ─────────────────────────────────
@@ -270,12 +371,9 @@ async function runSetup() {
   const projectName = document.getElementById("project-name").value.trim();
   const fpsOverride = document.getElementById("fps-override").value.trim();
   const sourcePath = document.getElementById("source-path").value.trim();
-  const outputMode = document.querySelector("input[name='output-mode']:checked")?.value || "workspace";
-  const customOutputDir = document.getElementById("custom-output-dir").value.trim();
 
   if (!projectName) { alert("Vui lòng nhập Project Name"); return; }
   if (!window._selectedFile && !sourcePath) { alert("Vui lòng chọn file hoặc nhập đường dẫn"); return; }
-  if (outputMode === "custom" && !customOutputDir) { alert("Vui lòng nhập đường dận output"); return; }
 
   _setLoading(btn, true, "Khởi tạo...");
   setProgressTitle("Setup project...");
@@ -285,8 +383,6 @@ async function runSetup() {
   if (fpsOverride) fd.append("fps_override", fpsOverride);
   if (window._selectedFile) fd.append("file", window._selectedFile);
   if (sourcePath) fd.append("source_path", sourcePath);
-  fd.append("output_mode", outputMode);
-  if (customOutputDir) fd.append("custom_output_dir", customOutputDir);
   // Output type
   const outputType = document.querySelector("input[name='output-type']:checked")?.value || "testimonial";
   fd.append("output_type", outputType);
@@ -332,8 +428,6 @@ function showMetaCard(c) {
   document.getElementById("meta-card").classList.remove("hidden");
 
   // Show output dir
-  const modeLabels = { beside_source: "Cạnh clip", workspace: "App workspace", custom: "Tùy chọn" };
-  const modeLabel = modeLabels[c.output_mode] || c.output_mode;
   const dirRow = document.getElementById("meta-card");
   // Remove existing output row if any
   dirRow.querySelectorAll(".output-dir-row").forEach(el => el.remove());
@@ -341,7 +435,7 @@ function showMetaCard(c) {
   const row = document.createElement("div");
   row.className = "meta-row output-dir-row";
   row.style.cssText = "grid-column:1/-1";
-  row.innerHTML = `<span class="meta-key">Output (${modeLabel})</span><span class="meta-val" style="color:#86efac;word-break:break-all">${c.project_dir}</span>`;
+  row.innerHTML = `<span class="meta-key">Output Folder</span><span class="meta-val" style="color:#86efac;word-break:break-all">${c.project_dir}</span>`;
   dirRow.appendChild(row);
 }
 
@@ -391,18 +485,20 @@ async function runTranscribe() {
   });
 }
 
-// ─── Phase 2: AI Analysis ─────────────────────────────────
-async function runAnalyze() {
+// ─── Phase 2: Script Proposal ───────────────────────────────
+async function runProposeScript() {
   if (!currentProject) { alert("Chưa có project"); return; }
+  const btn = document.getElementById("btn-propose-script");
 
   const outputType = document.getElementById("s2-output-type")?.value || "testimonial";
   const glossary   = document.getElementById("s2-glossary")?.value.trim() || "";
   const qCtx       = document.getElementById("s2-questions")?.value.trim() || "";
   const targetSec  = parseInt(document.getElementById("s2-target-duration")?.value || "210");
 
-  setProgressTitle(`🤖 Analyzing (${OUTPUT_TYPE_META[outputType]?.label || outputType}) — 3 passes...`);
+  _setLoading(btn, true, "Đang xử lý...");
+  setProgressTitle(`🤖 Proposing Script (${OUTPUT_TYPE_META[outputType]?.label || outputType})...`);
 
-  const r = await fetch("/api/analyze", {
+  const r = await fetch("/api/propose-script", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -414,17 +510,93 @@ async function runAnalyze() {
     }),
   });
   const d = await r.json();
-  if (d.error) { log(d.error, "err"); return; }
+  if (d.error) { log(d.error, "err"); _setLoading(btn, false); return; }
 
   pollTask(d.task_id, (task) => {
+    if (task.status === "done" || task.status === "error") {
+      _setLoading(btn, false);
+    }
+    if (task.status === "done") {
+      loadProposedScript();
+      log("✓ Kịch bản đề xuất đã sẵn sàng! Bạn có thể chỉnh sửa và lưu lại.", "ok");
+    }
+  });
+}
+
+async function loadProposedScript() {
+  if (!currentProject) return;
+  const r = await fetch(`/api/script-proposal/${currentProject}`);
+  const d = await r.json();
+  const editor = document.getElementById("script-proposal-editor");
+  if (editor) {
+    editor.value = d.ok ? d.script : "Chưa có kịch bản đề xuất nào. Hãy chạy AI để tạo.";
+  }
+}
+
+function importScriptFile(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = e => {
+    const editor = document.getElementById("script-proposal-editor");
+    if (editor) {
+      editor.value = e.target.result;
+      log("Đã tải kịch bản từ file. Vui lòng bấm 'Lưu Kịch Bản' để tiếp tục.", "ok");
+    }
+  };
+  reader.readAsText(file);
+  event.target.value = ""; // Reset input so the same file can be selected again if needed
+}
+
+async function saveProposedScript() {
+  if (!currentProject) return;
+  const editor = document.getElementById("script-proposal-editor");
+  if (!editor) return;
+
+  const r = await fetch(`/api/save-script-proposal/${currentProject}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ script: editor.value })
+  });
+  const d = await r.json();
+  if (d.ok) {
+    log("Đã lưu kịch bản. Chuyển sang bước 3 để cắt.", "ok");
+    goStep(3);
+  } else {
+    log("Lỗi khi lưu kịch bản: " + d.error, "err");
+  }
+}
+
+// ─── Phase 3: Precise Cut ─────────────────────────────────
+async function runPreciseCut() {
+  if (!currentProject) { alert("Chưa có project"); return; }
+  const btn = document.getElementById("btn-precise-cut");
+
+  _setLoading(btn, true, "Đang xử lý...");
+  setProgressTitle(`🤖 Cutting precisely using proposed script...`);
+
+  const r = await fetch("/api/precise-cut", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      project_name: currentProject,
+    }),
+  });
+  const d = await r.json();
+  if (d.error) { log(d.error, "err"); _setLoading(btn, false); return; }
+
+  pollTask(d.task_id, (task) => {
+    if (task.status === "done" || task.status === "error") {
+      _setLoading(btn, false);
+    }
     if (task.status === "done") {
       loadMarkers();
       loadSummary();
-      goStep(3);  // Go to Review & Edit step
+      goStep(4);  // Go to Review & Edit Segments step
       if (task.extra?.segments) {
         const dur = task.extra.duration || 0;
         const m = Math.floor(dur / 60), s = Math.round(dur % 60);
-        log(`✓ Analysis complete: ${task.extra.segments} segments, ${m}:${String(s).padStart(2,"0")} total`, "ok");
+        log(`✓ Cut complete: ${task.extra.segments} segments, ${m}:${String(s).padStart(2,"0")}`, "ok");
       }
     }
   });
@@ -599,11 +771,16 @@ async function suggestQuestions() {
     if (task.status === "done" && task.extra?.questions) {
       // Replace current question list with suggestions
       questions = task.extra.questions.map((text, i) => ({
-        id: `Q${String(i + 1).padStart(2, "0")}`,
+        id: `Q${String(i + 1).padStart(2, "00")}`,
         text,
       }));
       renderQuestions();
-      log(`✓ Đề xuất ${questions.length} câu hỏi từ nội dung`, "ok");
+      const savedNote = task.extra.saved_to_markers ? " (đã lưu vào markers)" : "";
+      log(`✓ Đề xuất ${questions.length} câu hỏi từ nội dung${savedNote}`, "ok");
+      // A2: Reload markers to reflect auto-saved questions
+      if (task.extra.saved_to_markers) {
+        loadMarkers();
+      }
     }
   });
 }
@@ -653,7 +830,7 @@ async function runMatch() {
 
   pollTask(d.task_id, (task) => {
     if (task.status === "done") {
-      goStep(3);
+      goStep(4);
       log("✓ Q&A matching done — review markers", "ok");
     }
   });
@@ -858,10 +1035,6 @@ function pollTask(taskId, onUpdate) {
 }
 
 // ─── Log ─────────────────────────────────────────────
-function toggleLog() {
-  document.getElementById("progress-box").classList.toggle("open");
-}
-
 function log(msg, type = "") {
   const el = document.getElementById("progress-log");
   const line = document.createElement("div");
@@ -872,8 +1045,6 @@ function log(msg, type = "") {
   line.textContent = `[${now}] ${msg}`;
   el.appendChild(line);
   el.scrollTop = el.scrollHeight;
-  // Auto-open drawer on new log
-  document.getElementById("progress-box").classList.add("open");
 }
 
 function clearLog() {
@@ -887,30 +1058,25 @@ function setProgressTitle(title) {
 // ─── AI Content Generation ──────────────────────────
 let _savedDescPath = null;
 
-async function runGenerateContent() {
+async function loadContent() {
   if (!currentProject) { alert("Chưa có project"); return; }
-  setProgressTitle("✨ Generating content with Gemini...");
-
-  // Reuse glossary from Step 2 if available
-  const glossary = document.getElementById("s2-glossary")?.value.trim() || "";
-
-  const r = await fetch("/api/generate-content", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ project_name: currentProject, glossary }),
-  });
-  const d = await r.json();
-  if (d.error) { log(d.error, "err"); return; }
-
-  pollTask(d.task_id, (task) => {
-    if (task.status === "done" && task.extra) {
-      const out = task.extra.full_desc || task.extra.raw || "";
-      document.getElementById("content-output").value = out;
+  
+  try {
+    // Attempt to load from the static file endpoint (assuming desc.txt exists)
+    // Wait, the backend doesn't serve desc.txt directly. Let's create an API endpoint in app.py to get desc.txt, or we can reuse get_script_proposal logic.
+    // Let's use the fetch /api/desc/ endpoint. Oh wait, we don't have one yet.
+    // Let's create it in app.js as fetch(`/api/desc/${currentProject}`) and add the endpoint in app.py.
+    const r = await fetch(`/api/desc/${currentProject}`);
+    const d = await r.json();
+    if (d.ok) {
+      document.getElementById("content-output").value = d.content;
       document.getElementById("content-result").classList.remove("hidden");
-      _savedDescPath = null; // reset save state
-      log("✓ Content generated!", "ok");
+    } else {
+      log("Không tìm thấy file desc.txt. Vui lòng chạy lại Step 2.", "warn");
     }
-  });
+  } catch (err) {
+    log("Lỗi: " + err, "err");
+  }
 }
 
 function copyContent() {

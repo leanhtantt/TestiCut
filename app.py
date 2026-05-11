@@ -5,28 +5,48 @@ Serves the UI and handles all API endpoints for the 6-step pipeline.
 import json
 import os
 import threading
+import time
 import uuid
 from pathlib import Path
 
 from dotenv import load_dotenv
 from flask import Flask, jsonify, request, send_file, send_from_directory
 
-load_dotenv()
+load_dotenv(override=True)
 
 app = Flask(__name__, static_folder="frontend", static_url_path="")
 
 WORKSPACE_DIR = os.getenv("WORKSPACE_DIR", "./workspace")
 FLASK_PORT = int(os.getenv("FLASK_PORT", 5000))
 
-# In-memory task progress store {task_id: {status, messages, error}}
+# In-memory task progress store {task_id: {status, messages, error, created_at}}
 _tasks: dict = {}
+_TASK_TTL_SEC = 3600  # Clean up tasks older than 1 hour
 
 
 # ─── Helpers ────────────────────────────────────────────
 
-def _new_task() -> str:
-    tid = str(uuid.uuid4())[:8]
-    _tasks[tid] = {"status": "running", "messages": [], "error": None}
+def _cleanup_tasks():
+    """B3: Remove tasks older than TTL."""
+    now = time.time()
+    expired = [tid for tid, t in _tasks.items() if now - t.get("created_at", now) > _TASK_TTL_SEC]
+    for tid in expired:
+        del _tasks[tid]
+
+
+def _get_model() -> str:
+    """B4: Always read current model from env (supports hot-swap)."""
+    load_dotenv(override=True)
+    return os.getenv("GEMINI_MODEL", "gemini-3-flash-preview")
+
+
+def _new_task(project_name: str = "") -> str:
+    """B7: Project-prefixed task ID to avoid cross-project confusion."""
+    _cleanup_tasks()
+    prefix = project_name[:8].replace(" ", "_") if project_name else "task"
+    tid = f"{prefix}_{str(uuid.uuid4())[:6]}"
+    _tasks[tid] = {"status": "running", "messages": [], "error": None,
+                   "project": project_name, "created_at": time.time()}
     return tid
 
 
@@ -82,6 +102,25 @@ def get_project(name):
     return jsonify({"config": config})
 
 
+@app.route("/api/projects/clear", methods=["POST"])
+def clear_projects():
+    from project_setup import clear_all_projects
+    ok = clear_all_projects(WORKSPACE_DIR)
+    return jsonify({"success": ok})
+
+
+@app.route("/api/projects/import", methods=["POST"])
+def import_project_route():
+    from project_setup import import_project_by_dir
+    data = request.json or {}
+    project_dir = data.get("project_dir", "").strip()
+    if not project_dir:
+        return jsonify({"success": False, "error": "No project directory provided"}), 400
+    
+    result = import_project_by_dir(project_dir, WORKSPACE_DIR)
+    return jsonify(result)
+
+
 # ─── Phase 0: Setup ─────────────────────────────────────
 
 @app.route("/api/setup", methods=["POST"])
@@ -92,16 +131,12 @@ def setup():
       - source_path: absolute path on server (alternative to upload)
       - project_name: string
       - fps_override: float (optional)
-      - output_mode: "beside_source" | "workspace" | "custom"
-      - custom_output_dir: string (only used when output_mode = "custom")
     """
     from project_setup import setup_project, _update_workspace_index
 
     project_name = request.form.get("project_name", "").strip()
     fps_override_str = request.form.get("fps_override", "")
     fps_override = float(fps_override_str) if fps_override_str else None
-    output_mode = request.form.get("output_mode", "workspace")
-    custom_output_dir = request.form.get("custom_output_dir", "").strip()
     output_type = request.form.get("output_type", "testimonial").strip()
 
     # Source file: either uploaded or path provided
@@ -110,6 +145,8 @@ def setup():
     if "file" in request.files and request.files["file"].filename:
         f = request.files["file"]
         os.makedirs(WORKSPACE_DIR, exist_ok=True)
+        # For uploaded files, we'll keep them in WORKSPACE_DIR
+        # and create the project folder there too (beside source)
         upload_path = os.path.join(WORKSPACE_DIR, f.filename)
         f.save(upload_path)
         source_path = upload_path
@@ -127,27 +164,24 @@ def setup():
             project_name=project_name,
             base_dir=WORKSPACE_DIR,
             fps_override=fps_override,
-            output_mode=output_mode,
-            custom_output_dir=custom_output_dir,
             output_type=output_type,
             progress_callback=lambda m: _progress(tid, m),
         )
         _finish(tid, result["success"], result.get("error", "Setup complete"))
         if result["success"]:
             _tasks[tid]["config"] = result["config"]
-            # Register in workspace index so it can be found later
-            if output_mode != "workspace":
-                _update_workspace_index(project_name, result["config"]["project_dir"], WORKSPACE_DIR)
+            # Always register in workspace index so it can be found later
+            _update_workspace_index(project_name, result["config"]["project_dir"], WORKSPACE_DIR)
 
     threading.Thread(target=run, daemon=True).start()
     return jsonify({"task_id": tid, "project_name": project_name})
 
 
-# ─── Phase 2-NEW: AI Analyze (word-timestamp based) ────
+# ─── Phase 2: Propose Script & Precise Cut ───────────────
 
-@app.route("/api/analyze", methods=["POST"])
-def analyze_route():
-    from analyze import run_analyze
+@app.route("/api/propose-script", methods=["POST"])
+def propose_script_route():
+    from analyze import run_propose_script
     data = request.json or {}
     project_name = data.get("project_name")
     config = _load_config(project_name)
@@ -159,9 +193,10 @@ def analyze_route():
     questions_context = data.get("questions_context", "")
     target_duration_sec = int(data.get("target_duration_sec", 210))
 
-    # Persist output_type in project config
+    # Persist output_type and glossary in project config
     import json
     config["output_type"] = output_type
+    config["glossary"] = glossary
     cfg_path = os.path.join(config["project_dir"], "project.json")
     with open(cfg_path, "w", encoding="utf-8") as f:
         json.dump(config, f, ensure_ascii=False, indent=2)
@@ -169,13 +204,63 @@ def analyze_route():
     tid = _new_task()
 
     def run():
-        success, msg, result = run_analyze(
+        script_path = os.path.join(config["project_dir"], "script_proposal.md")
+        success, msg = run_propose_script(
             words_json_path=config.get("words_json", ""),
             output_type=output_type,
-            markers_json_path=config["markers_json"],
+            script_out_path=script_path,
             glossary=glossary,
             questions_context=questions_context,
             target_duration_sec=target_duration_sec,
+            progress_callback=lambda m: _progress(tid, m),
+        )
+        _finish(tid, success, msg)
+
+    threading.Thread(target=run, daemon=True).start()
+    return jsonify({"task_id": tid})
+
+
+@app.route("/api/script-proposal/<project_name>", methods=["GET"])
+def get_script_proposal(project_name):
+    config = _load_config(project_name)
+    if not config:
+        return jsonify({"ok": False, "error": "Project not found"})
+    script_path = os.path.join(config["project_dir"], "script_proposal.md")
+    if not os.path.exists(script_path):
+        return jsonify({"ok": False, "script": ""})
+    with open(script_path, "r", encoding="utf-8") as f:
+        return jsonify({"ok": True, "script": f.read()})
+
+
+@app.route("/api/save-script-proposal/<project_name>", methods=["POST"])
+def save_script_proposal(project_name):
+    config = _load_config(project_name)
+    if not config:
+        return jsonify({"ok": False, "error": "Project not found"})
+    script = (request.json or {}).get("script", "")
+    script_path = os.path.join(config["project_dir"], "script_proposal.md")
+    with open(script_path, "w", encoding="utf-8") as f:
+        f.write(script)
+    return jsonify({"ok": True})
+
+
+@app.route("/api/precise-cut", methods=["POST"])
+def precise_cut_route():
+    from analyze import run_precise_cut
+    data = request.json or {}
+    project_name = data.get("project_name")
+    config = _load_config(project_name)
+    if not config:
+        return jsonify({"error": "Project not found"}), 404
+
+    tid = _new_task()
+
+    def run():
+        script_path = os.path.join(config["project_dir"], "script_proposal.md")
+        success, msg, result = run_precise_cut(
+            script_path=script_path,
+            words_json_path=config.get("words_json", ""),
+            markers_json_path=config["markers_json"],
             progress_callback=lambda m: _progress(tid, m),
         )
         _finish(tid, success, msg, extra=result)
@@ -348,7 +433,18 @@ def generate_content_route():
     return jsonify({"task_id": tid})
 
 
-# ─── Save desc.txt ──────────────────────────────────────
+# ─── Save and load desc.txt ──────────────────────────────────────
+
+@app.route("/api/desc/<project_name>", methods=["GET"])
+def get_desc(project_name):
+    config = _load_config(project_name)
+    if not config:
+        return jsonify({"ok": False, "error": "Project not found"}), 404
+    desc_path = os.path.join(config["project_dir"], "desc.txt")
+    if not os.path.exists(desc_path):
+        return jsonify({"ok": False, "error": "No desc.txt found"}), 404
+    with open(desc_path, "r", encoding="utf-8") as f:
+        return jsonify({"ok": True, "content": f.read()})
 
 @app.route("/api/save-desc/<project_name>", methods=["POST"])
 def save_desc(project_name):
@@ -372,16 +468,38 @@ def suggest_questions():
     if not config:
         return jsonify({"error": "Project not found"}), 404
 
-    tid = _new_task()
+    tid = _new_task(project_name)
 
     def run():
         try:
             import re
             from google import genai
-            from dotenv import load_dotenv
-            load_dotenv(override=True)
-            model_name = os.getenv("GEMINI_MODEL", "gemini-3-flash-preview")
+            model_name = _get_model()
 
+            # A1: Read markers.json to count segments → set question count
+            markers_path = config.get("markers_json")
+            num_segments = 0
+            existing_markers = None
+            if markers_path and os.path.exists(markers_path):
+                try:
+                    with open(markers_path, encoding="utf-8") as f:
+                        existing_markers = json.load(f)
+                    for q in existing_markers.get("questions", []):
+                        num_segments += len([s for s in q.get("segments", []) if s.get("include_in_export", True)])
+                except Exception:
+                    pass
+
+            # Determine optimal question count
+            if num_segments >= 6:
+                q_count = min(num_segments, 12)
+            elif num_segments >= 3:
+                q_count = num_segments
+            else:
+                q_count = 5  # fallback for no markers
+
+            _progress(tid, f"Counting segments: {num_segments} → suggesting {q_count} questions")
+
+            # Read transcript for context
             srt_path = _get_fallback_srt(config)
             if not srt_path or not os.path.exists(srt_path):
                 _finish(tid, False, "SRT not found")
@@ -393,15 +511,17 @@ def suggest_questions():
                     line = line.strip()
                     if line and not line.isdigit() and "-->" not in line:
                         lines.append(line)
-            transcript = "\n".join(lines)[:5000]
+            transcript = "\n".join(lines)[:6000]
 
-            prompt = f"""Đây là transcript buổi phỏng vấn học sinh du học được nhận dạng tự động.
-Dựa trên nội dung các câu TRẢ LỜI, hãy đề xuất danh sách câu hỏi phỏng vấn phù hợp.
+            prompt = f"""Đây là transcript buổi phỏng vấn được nhận dạng tự động.
+Dựa trên nội dung các câu TRẢ LỜI, hãy đề xuất ĐÚNG {q_count} câu hỏi phỏng vấn.
 
 Yêu cầu:
-- 6-10 câu hỏi ngắn gọn (không quá 15 từ mỗi câu)
-- Phản ánh đúng nội dung đã được trả lời trong transcript
-- Trả về ĐÚNG định dạng: mỗi câu hỏi 1 dòng, đánh số 1. 2. 3. ...
+- ĐÚNG {q_count} câu hỏi — không hơn không kém
+- Mỗi câu hỏi ngắn gọn (không quá 15 từ)
+- Phản ánh đúng các CHỦ ĐỀ đã được trả lời trong transcript
+- Đặt theo thứ tự tự nhiên (như trình tự phỏng vấn thực tế)
+- Trả về ĐÚNG định dạng: mỗi câu 1 dòng, đánh số 1. 2. 3. ...
 
 TRANSCRIPT:
 ---
@@ -418,11 +538,43 @@ TRANSCRIPT:
                 if not line:
                     continue
                 cleaned = re.sub(r"^\d+[\.\)]\s*", "", line).strip()
-                if cleaned:
+                if cleaned and len(cleaned) > 3:
                     suggested.append(cleaned)
 
-            _progress(tid, f"✓ Đề xuất {len(suggested)} câu hỏi")
-            _finish(tid, True, f"Suggested {len(suggested)} questions", extra={"questions": suggested})
+            suggested = suggested[:q_count]  # cap at requested count
+
+            # A2: Auto-save questions into markers.json
+            if existing_markers and suggested and markers_path:
+                try:
+                    # Map questions to segments (distribute evenly)
+                    all_segs = []
+                    for q in existing_markers.get("questions", []):
+                        all_segs.extend(q.get("segments", []))
+
+                    segs_per_q = max(1, len(all_segs) // len(suggested)) if suggested else 1
+                    new_questions = []
+                    for i, q_text in enumerate(suggested):
+                        qid = f"Q{i+1:02d}"
+                        start = i * segs_per_q
+                        end = (i + 1) * segs_per_q if i < len(suggested) - 1 else len(all_segs)
+                        q_segs = all_segs[start:end]
+                        new_questions.append({
+                            "id": qid,
+                            "question": q_text,
+                            "best_take_label": q_segs[0]["label"] if q_segs else "",
+                            "segments": q_segs,
+                        })
+
+                    existing_markers["questions"] = new_questions
+                    with open(markers_path, "w", encoding="utf-8") as f:
+                        json.dump(existing_markers, f, ensure_ascii=False, indent=2)
+                    _progress(tid, f"✓ Auto-saved {len(suggested)} questions to markers.json")
+                except Exception as e:
+                    _progress(tid, f"⚠ Could not auto-save to markers: {e}")
+
+            _progress(tid, f"✓ Đề xuất {len(suggested)} câu hỏi (target: {q_count})")
+            _finish(tid, True, f"Suggested {len(suggested)} questions",
+                    extra={"questions": suggested, "saved_to_markers": bool(existing_markers)})
         except Exception as e:
             _finish(tid, False, f"Error: {e}")
 
@@ -628,7 +780,7 @@ def gemini_health():
         if not api_key:
             return jsonify({"online": False, "message": "GEMINI_API_KEY not set", "model": model_name})
         client = genai.Client()
-        client.models.generate_content(model=model_name, contents="Hi")
+        client.models.get(model=model_name)
         return jsonify({"online": True, "message": f"Gemini OK ({model_name})", "model": model_name})
     except Exception as e:
         err = str(e)[:120]
@@ -646,15 +798,6 @@ def set_gemini_model():
     if os.path.exists(env_path):
         import dotenv
         dotenv.set_key(env_path, "GEMINI_MODEL", model)
-    
-    # Update loaded modules
-    import sys
-    if "analyze" in sys.modules:
-        sys.modules["analyze"].GEMINI_MODEL = model
-    if "match_qa" in sys.modules:
-        sys.modules["match_qa"].GEMINI_MODEL = model
-    if "generate_content" in sys.modules:
-        sys.modules["generate_content"].GEMINI_MODEL = model
 
     return jsonify({"success": True, "model": model})
 

@@ -9,8 +9,6 @@ from dotenv import load_dotenv
 
 load_dotenv(override=True)
 
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3-flash-preview")
-
 INEC_CTA = """---------------------------------------
 Nếu bạn đang tìm hiểu du học Úc và chưa biết bắt đầu từ đâu, hoặc cần được tư vấn giải pháp tối ưu nhất cho hồ sơ của mình, hãy liên hệ INEC để được hỗ trợ nhé.
 •\tHotline: 093 409 9948 - 093 409 4449
@@ -121,7 +119,8 @@ def generate_content(
 
     client = genai.Client()
     prompt = _build_prompt(transcript, questions, glossary)
-    response = client.models.generate_content(model=GEMINI_MODEL, contents=prompt)
+    model_name = os.getenv("GEMINI_MODEL", "gemini-3-flash-preview")
+    response = client.models.generate_content(model=model_name, contents=prompt)
     raw = response.text
 
     if progress_callback:

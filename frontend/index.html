@@ -27,15 +27,15 @@
           <span class="status-dot"></span> Gemini API…
         </div>
         <select id="gemini-model-select" class="select-sm" style="border:none;background:transparent;color:var(--text);font-size:0.75em;padding-left:0;padding-right:24px;cursor:pointer;outline:none" onchange="changeGeminiModel(this.value)">
-          <option value="gemini-2.0-flash">2.0 Flash</option>
-          <option value="gemini-1.5-pro">1.5 Pro</option>
+          <option value="gemini-3-flash-preview">3.1 Flash</option>
           <option value="gemini-3.1-pro-preview">3.1 Pro</option>
-          <option value="gemini-3-flash-preview">3 Flash</option>
         </select>
       </div>
       <select id="project-select" class="project-select" onchange="handleProjectSelect(this.value)">
         <option value="">— Chọn project —</option>
       </select>
+      <button class="btn btn-sm" onclick="importProjectFolder()" title="Load Project Folder" style="padding:6px 10px">📂 Load Folder</button>
+      <button class="btn btn-sm btn-clear" onclick="clearProjects()" title="Clear Project List" style="padding:6px 8px;font-size:1.1em">🗑</button>
     </div>
   </div>
 </header>
@@ -46,14 +46,17 @@
   <div class="step-line"></div>
   <div class="step" data-step="1" onclick="goStep(1)"><span class="step-num">1</span><span class="step-label">Transcribe</span></div>
   <div class="step-line"></div>
-  <div class="step" data-step="2" onclick="goStep(2)"><span class="step-num">2</span><span class="step-label">AI Analysis</span></div>
+  <div class="step" data-step="2" onclick="goStep(2)"><span class="step-num">2</span><span class="step-label">Script Proposal</span></div>
   <div class="step-line"></div>
-  <div class="step" data-step="3" onclick="goStep(3)"><span class="step-num">3</span><span class="step-label">Review &amp; Edit</span></div>
+  <div class="step" data-step="3" onclick="goStep(3)"><span class="step-num">3</span><span class="step-label">Precise Cut</span></div>
   <div class="step-line"></div>
-  <div class="step" data-step="4" onclick="goStep(4)"><span class="step-num">4</span><span class="step-label">Export</span></div>
+  <div class="step" data-step="4" onclick="goStep(4)"><span class="step-num">4</span><span class="step-label">Review &amp; Edit</span></div>
+  <div class="step-line"></div>
+  <div class="step" data-step="5" onclick="goStep(5)"><span class="step-num">5</span><span class="step-label">Export</span></div>
 </div>
 
 <!-- MAIN CONTENT -->
+<div class="app-container">
 <main class="main">
 
   <!-- STEP 0: Project Setup -->
@@ -70,46 +73,6 @@
       <div class="form-group">
         <label>Override FPS <span class="hint">(để trống = auto detect)</span></label>
         <input type="number" id="fps-override" placeholder="25.0" step="0.001" class="input-field">
-      </div>
-    </div>
-
-    <!-- OUTPUT LOCATION -->
-    <div class="output-mode-group">
-      <label class="form-group-label">Output Location</label>
-      <div class="radio-cards">
-        <label class="radio-card" for="mode-beside">
-          <input type="radio" id="mode-beside" name="output-mode" value="beside_source" checked onchange="onOutputModeChange()">
-          <div class="radio-card-inner">
-            <span class="radio-icon">📁</span>
-            <div>
-              <div class="radio-title">Cùng thư mục clip</div>
-              <div class="radio-desc">Tạo subfolder <code>TestiCut_&lt;tên project&gt;</code> ngay bên cạnh file gốc</div>
-            </div>
-          </div>
-        </label>
-        <label class="radio-card" for="mode-workspace">
-          <input type="radio" id="mode-workspace" name="output-mode" value="workspace" onchange="onOutputModeChange()">
-          <div class="radio-card-inner">
-            <span class="radio-icon">🗂</span>
-            <div>
-              <div class="radio-title">Workspace của app</div>
-              <div class="radio-desc">Lưu vào <code>TestiCut/workspace/&lt;project&gt;/</code></div>
-            </div>
-          </div>
-        </label>
-        <label class="radio-card" for="mode-custom">
-          <input type="radio" id="mode-custom" name="output-mode" value="custom" onchange="onOutputModeChange()">
-          <div class="radio-card-inner">
-            <span class="radio-icon">✏️</span>
-            <div>
-              <div class="radio-title">Tùy chọn thư mục</div>
-              <div class="radio-desc">Nhập đường dẫn output bất kỳ</div>
-            </div>
-          </div>
-        </label>
-      </div>
-      <div id="custom-output-wrapper" class="hidden" style="margin-top:10px">
-        <input type="text" id="custom-output-dir" placeholder="D:/output/projects" class="input-field mono-font">
       </div>
     </div>
 
@@ -261,7 +224,7 @@
         style="resize:vertical;font-size:0.85em;padding:8px 12px" placeholder=""></textarea>
     </div>
 
-    <!-- Target duration + pipeline info -->
+    <!-- Target duration -->
     <div style="display:flex;align-items:center;gap:12px;margin-bottom:16px;padding:10px 14px;background:var(--surface2);border:1px solid var(--border);border-radius:var(--radius-sm)">
       <div>
         <div style="font-size:0.72em;color:var(--text-dim);text-transform:uppercase;letter-spacing:.05em;margin-bottom:3px">Target duration</div>
@@ -275,14 +238,34 @@
           <option value="360">6:00 min</option>
         </select>
       </div>
-      <div style="font-size:0.78em;color:var(--text-dim);border-left:1px solid var(--border);padding-left:12px;line-height:1.6">
-        <span style="color:#7dd3fc">3-Pass Pipeline:</span><br>
-        Pass 1 → Detect blocks &nbsp;·&nbsp; Pass 2 → Extract peaks &nbsp;·&nbsp; Pass 3 → Quality review
-      </div>
     </div>
 
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-      <button class="btn btn-primary" onclick="runAnalyze()">🤖 Chạy AI Analysis</button>
+      <button class="btn btn-primary" onclick="runProposeScript()" id="btn-propose-script">✍️ Đề xuất Kịch Bản</button>
+    </div>
+
+    <div class="srt-toolbar" style="margin-top:16px;justify-content:space-between;display:flex">
+      <span class="srt-count" style="font-weight:600">Kịch bản đề xuất (có thể chỉnh sửa):</span>
+      <div style="display:flex;gap:8px">
+        <button class="btn btn-sm" onclick="loadProposedScript()" title="Tải lại file script_proposal.md từ ổ cứng">🔄 Refresh</button>
+        <button class="btn btn-sm" onclick="document.getElementById('script-upload-input').click()">📂 Tải kịch bản (.txt/.md)</button>
+        <input type="file" id="script-upload-input" accept=".txt,.md" hidden onchange="importScriptFile(event)">
+        <button class="btn btn-sm btn-success" onclick="saveProposedScript()">💾 Lưu Kịch Bản</button>
+      </div>
+    </div>
+    <textarea id="script-proposal-editor" class="srt-editor" style="height:350px" placeholder="Kịch bản sẽ xuất hiện ở đây..."></textarea>
+
+  </section>
+
+  <!-- STEP 3: Precise Cut -->
+  <section class="step-panel" id="panel-3">
+    <div class="panel-header">
+      <h2>✂️ Step 3 — Precise Cut (Cắt chính xác)</h2>
+      <p>Dựa vào kịch bản đã được duyệt ở trên, Gemini sẽ tìm và map chính xác từng câu nói với timestamps trong words.json.</p>
+    </div>
+
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:16px">
+      <button class="btn btn-primary" onclick="runPreciseCut()" id="btn-precise-cut">🤖 Tiến Hành Cắt & Map Timecode</button>
       <button class="btn btn-sm" onclick="refreshWords()" id="btn-refresh-words"
         title="Lấy lại word timestamps từ Whisper (không cần transcribe lại)">
         🔤 Refresh Words
@@ -290,22 +273,18 @@
       <span id="words-status" style="font-size:0.8em;color:var(--text-dim)"></span>
     </div>
 
-    <div class="srt-toolbar" style="margin-top:16px">
-      <button class="btn btn-sm" onclick="loadSRT()">🔄 Xem raw.srt</button>
+    <details class="advanced-box">
+      <summary style="cursor:pointer;font-size:0.8em;color:var(--text-dim);user-select:none">🔄 Xem raw.srt</summary>
+      <button class="btn btn-sm" onclick="loadSRT()" style="margin-top:8px">Load raw.srt</button>
       <span class="srt-count" id="srt-count"></span>
-    </div>
-    <textarea id="srt-editor" class="srt-editor" style="height:280px" placeholder="raw.srt hiện ở đây (chỉ để xem lại, AI sẽ xử lý words.json)..." readonly></textarea>
-
-    <details id="summary-details" class="advanced-box" style="margin-top:12px">
-      <summary style="cursor:pointer;font-size:0.8em;color:var(--text-dim);user-select:none">📝 Tóm tắt nội dung (Gemini)</summary>
-      <div id="summary-text" style="font-size:0.85em;color:var(--text-dim);line-height:1.7;white-space:pre-wrap;margin-top:10px"></div>
+      <textarea id="srt-editor" class="srt-editor" style="height:200px;margin-top:8px" readonly></textarea>
     </details>
   </section>
 
-  <!-- STEP 3: Review & Edit Segments -->
-  <section class="step-panel" id="panel-3">
+  <!-- STEP 4: Review & Edit Segments -->
+  <section class="step-panel" id="panel-4">
     <div class="panel-header">
-      <h2>🎯 Step 3 — Review & Edit Segments</h2>
+      <h2>🎯 Step 4 — Review & Edit Segments</h2>
       <p>Xem các đoạn đã được AI đánh dấu. Bật/tắt export, chỉnh timecode, và xem câu hỏi phù hợp.</p>
     </div>
 
@@ -342,10 +321,10 @@
     </details>
   </section>
 
-  <!-- STEP 4: Export -->
-  <section class="step-panel" id="panel-4">
+  <!-- STEP 5: Export -->
+  <section class="step-panel" id="panel-5">
     <div class="panel-header">
-      <h2>📤 Step 4 — Export & Nội dung</h2>
+      <h2>📤 Step 5 — Export & Nội dung</h2>
       <p>Xuất file cho Premiere Pro và tạo nội dung marketing bằng Gemini.</p>
     </div>
 
@@ -365,10 +344,10 @@
         <div style="display:flex;align-items:center;gap:16px">
           <div class="export-icon">🤖</div>
           <div class="export-info">
-            <div class="export-title">AI Content Generator</div>
-            <div class="export-desc">Gemini tạo: câu hỏi tối ưu, tiêu đề clip, thumbnail text, YouTube description</div>
+            <div class="export-title">Marketing Content</div>
+            <div class="export-desc">Tiêu đề clip, thumbnail text, YouTube description (đã tạo ở Step 2)</div>
           </div>
-          <button class="btn btn-primary" onclick="runGenerateContent()">✨ Tạo nội dung</button>
+          <button class="btn btn-primary" onclick="loadContent()">👁 Xem nội dung</button>
         </div>
         <div id="content-result" class="hidden" style="display:flex;flex-direction:column;gap:8px">
           <div style="display:flex;justify-content:space-between;align-items:center">
@@ -377,7 +356,7 @@
           </div>
           <textarea id="content-output" class="srt-editor" rows="16"
             style="height:360px;color:#86efac;font-family:inherit;font-size:0.88em;line-height:1.7"
-            placeholder="Nội dung sẽ hiện ở đây sau khi Gemini xử lý..."></textarea>
+            placeholder="Nội dung sẽ hiện ở đây..."></textarea>
           <button class="btn btn-success" onclick="saveContent()">💾 Lưu desc.txt</button>
         </div>
       </div>
@@ -400,25 +379,20 @@
       <div id="export-file-list"></div>
     </div>
   </section>
+</main>
 
-
-  <!-- LOG DRAWER (right side) -->
-  <button id="log-toggle" class="log-toggle-btn" onclick="toggleLog()" title="Toggle log">
-    📝
-  </button>
+  <!-- LOG SIDEBAR -->
   <div class="progress-box" id="progress-box">
     <div class="progress-header">
       <span id="progress-title">Log</span>
       <div style="display:flex;gap:6px">
         <button class="btn-clear" onclick="clearLog()" title="Xóa log">🗑</button>
-        <button class="btn-clear" onclick="toggleLog()" title="Ẩn">&#10005;</button>
       </div>
     </div>
     <div id="progress-log" class="progress-log"></div>
   </div>
+</div>
 
-</main>
-
-<script src="app.js"></script>
+<script src="app.js?v=2"></script>
 </body>
 </html>

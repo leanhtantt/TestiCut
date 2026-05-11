@@ -14,7 +14,6 @@ from typing import List, Optional
 
 load_dotenv(override=True)
 
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3-flash-preview")
 CHUNK_SIZE = 60  # entries per LLM call
 
 
